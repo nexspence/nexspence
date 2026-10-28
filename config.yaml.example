@@ -448,3 +448,17 @@ redis:
   addr: "localhost:6379"
   password: ""
   db: 0
+
+# On-demand OCI SBOM generation and local image signing.
+# Neither operation runs automatically on image upload. Syft and the signing
+# key are operator-provided; signing key material stays in a local PEM file.
+sbom:
+  enabled: false
+  timeout: 10m
+  max_output_bytes: 67108864
+  default_format: spdx-json # spdx-json or cyclonedx-json
+  syft:
+    bin: syft
+  signing:
+    enabled: false
+    private_key_path: "" # e.g. /run/secrets/cosign.key; never expose the file through the API
