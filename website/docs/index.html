@@ -367,6 +367,7 @@ body{font-family:'Inter',system-ui,sans-serif;background:var(--bg);color:var(--t
         <div class="dsb-label">Advanced</div>
         <a class="dsb-link" href="#sec-monitoring">Monitoring</a>
         <a class="dsb-link" href="#sec-scanning">Image Scanning</a>
+        <a class="dsb-link" href="#sec-oci-supply-chain" data-i18n="sb.oci.sbom">OCI SBOMs &amp; Signing</a>
         <a class="dsb-link" href="#sec-promotion">Build Promotion</a>
         <a class="dsb-link" href="#sec-replication">Content Replication</a>
         <div class="dsb-label">Terraform Provider</div>
@@ -1540,6 +1541,51 @@ sudo systemctl restart nexspence</div></div>
 
   <div class="alert-info" data-i18n="scan.trap"><strong>Trap — a host binary in a container.</strong> Only Aqua Security's official static Linux build runs inside the nexspence container. Trivy from community distribution packages, Homebrew, or macOS is built for a different environment and lands in the <code>broken</code> state. When in doubt, copy the binary out of the <code>aquasec/trivy</code> image, which is known to run there as uid 1000. Full reference, including every configuration key: <a href="https://github.com/nexspence/nexspence/blob/main/docs/scanning.md" target="_blank" rel="noreferrer">docs/scanning.md</a>.</div>
       </section>
+      <section id="sec-oci-supply-chain" class="doc-section" hidden>
+  <div class="doc-section-title" data-i18n="oci-sbom.title">OCI SBOMs &amp; Local Signing</div>
+  <div class="doc-section-sub" data-i18n="oci-sbom.sub">Create an SBOM on demand and attach a local-key signature to a hosted Docker/OCI image. Nexspence binds both OCI 1.1 artifacts to the resolved manifest digest.</div>
+
+  <div class="alert-info" data-i18n="oci-sbom.scope"><strong>Administrator action, hosted images only.</strong> These actions run only when selected in Browse or requested through the API. Image pushes do not trigger SBOM generation or signing.</div>
+
+  <div class="inst-sep" data-i18n="oci-sbom.configure.sep">Configure Syft and the local key</div>
+  <p style="font-size:.85rem;color:var(--dim);margin:0 0 12px;line-height:1.7" data-i18n="oci-sbom.configure.desc">Install Syft on the Nexspence host and configure its executable. Mount or install a Cosign-compatible PEM signing key on that host; encrypted PEM keys are supported. Keep the key owner-readable only (mode <code>0600</code>). The key and password are never exposed by the API.</p>
+  <div class="cb"><div class="cb-bar"><span>config.yaml</span><button type="button" class="cb-copy" onclick="copyCode(this)">Copy</button></div>
+  <div class="cb-body">sbom:
+  enabled: true
+  syft:
+    bin: /usr/local/bin/syft
+  timeout: 10m
+  max_output_bytes: 67108864
+  default_format: spdx-json # spdx-json or cyclonedx-json
+  signing:
+    enabled: true
+    private_key_path: /run/secrets/cosign.key
+    password: "" # use NEXSPENCE_SBOM_SIGNING_PASSWORD for encrypted PEM</div></div>
+  <p style="font-size:.8rem;color:var(--dim);margin-top:10px;line-height:1.6" data-i18n="oci-sbom.rotate">Configuration is read at startup. To rotate the key, replace the file and restart Nexspence. The readiness endpoint exposes booleans/status only.</p>
+
+  <div class="inst-sep" data-i18n="oci-sbom.use.sep">Generate and sign in Browse</div>
+  <ol style="font-size:.85rem;color:var(--dim);line-height:1.8;padding-left:22px">
+    <li data-i18n="oci-sbom.step1">Open Browse and choose a hosted Docker/OCI repository.</li>
+    <li data-i18n="oci-sbom.step2">Select an image tag or manifest. When Syft and the local key are ready, the panel enables <strong>Generate SBOM</strong> and <strong>Sign image</strong>.</li>
+    <li data-i18n="oci-sbom.step3">Run either action. Nexspence resolves the tag to its immutable digest and publishes the resulting referrer; the Referrers list refreshes when publishing completes.</li>
+  </ol>
+  <p style="font-size:.85rem;color:var(--dim);line-height:1.7" data-i18n="oci-sbom.formats">The default output is SPDX JSON. Set <code>format</code> to <code>cyclonedx-json</code> for CycloneDX JSON. Signing uses a Cosign-compatible simple-signing payload and local PEM key; no keyless service or transparency log is contacted.</p>
+
+  <div class="inst-sep" data-i18n="oci-sbom.api.sep">API</div>
+  <div class="cb"><div class="cb-bar"><span>curl — readiness and SBOM generation</span><button type="button" class="cb-copy" onclick="copyCode(this)">Copy</button></div>
+  <div class="cb-body">curl -u admin:*** http://localhost:8081/api/v1/security/sbom
+
+curl -u admin:*** -H 'Content-Type: application/json' \\
+  -d '{"imageName":"demo/node-service","reference":"1.0.0","format":"spdx-json"}' \\
+  http://localhost:8081/api/v1/browse/repositories/docker-dev/oci-sbom
+
+curl -u admin:*** -H 'Content-Type: application/json' \\
+  -d '{"imageName":"demo/node-service","reference":"1.0.0"}' \\
+  http://localhost:8081/api/v1/browse/repositories/docker-dev/oci-signature</div></div>
+  <p style="font-size:.8rem;color:var(--dim);margin-top:10px;line-height:1.6" data-i18n="oci-sbom.readback">Successful responses include the artifact digest and subject digest. Referrers can be read with <code>GET /api/v1/browse/repositories/{repository}/oci-referrers?image=…&amp;reference=…</code> or through OCI 1.1 registry clients.</p>
+
+  <div class="alert-info" data-i18n="oci-sbom.trouble"><strong>If an action is unavailable:</strong> check <code>GET /api/v1/security/sbom</code>, the configured Syft path, the PEM key permissions/password, registry credentials, and the configured timeout/output cap. A proxy repository is not a publishing target.</div>
+      </section>
       <section id="sec-promotion" class="doc-section" hidden>
   <div class="doc-section-title" data-i18n="promo.title">Build Promotion</div>
   <div class="doc-section-sub" data-i18n="promo.sub">Promote artifacts through environments (e.g. staging → production) with optional vulnerability scan gates and approval workflows.</div>
@@ -1698,6 +1744,7 @@ resource <span class="cs">"nexspence_blobstore"</span> <span class="cs">"s3"</sp
   <div class="doc-section-sub" data-i18n="sec.sub">Nexspence ships secure by default. The server refuses to start with shipped dev secrets, blocks server-side request forgery, revokes JWTs on account changes, and runs as a non-root, capability-dropped container.</div>
 
   <div class="alert-info" data-i18n="sec.scanning.pointer"><strong>Looking for vulnerability scanning?</strong> Maven, npm, PyPI and Cargo packages are scanned against OSV.dev with no setup. Docker and OCI <em>images</em> need a Trivy binary you supply — the whole procedure is on the <a href="#sec-scanning">Image Scanning</a> page.</div>
+  <div class="alert-info" data-i18n="sec.oci-sbom.pointer"><strong>Looking for SBOM generation or local signing?</strong> Create SPDX/CycloneDX SBOMs and Cosign-compatible signatures for hosted OCI images on demand. See <a href="#sec-oci-supply-chain">OCI SBOMs &amp; Local Signing</a>.</div>
   <div class="inst-sep" data-i18n="sec.failclosed.sep">Fail-Closed Defaults</div>
   <div class="alert-info" style="background:rgba(239,68,68,.06);border-color:rgba(239,68,68,.2)" data-i18n="sec.failclosed.info"><strong style="color:var(--red)">The server will not start</strong> if <code>auth.jwt_secret</code> is the shipped dev default, or if <code>bootstrap.admin_password</code> is still <code>admin123</code>. Production must set a real 32+ character <code>jwt_secret</code> and a strong admin password. To boot anyway for local development only, set <code>auth.allow_insecure_defaults: true</code>.</div>
   <p style="font-size:.8rem;color:var(--dim);margin-bottom:14px;line-height:1.6" data-i18n="sec.failclosed.dev">The dev Docker Compose stack sets <code>NEXSPENCE_AUTH_ALLOW_INSECURE_DEFAULTS=true</code> so the quick-start still boots out of the box — never use that override in production.</p>
@@ -2185,7 +2232,22 @@ const TRANSLATIONS={
     'api.auth.desc':'JWT Bearer token (from <code>POST /api/v1/auth/login</code>), API tokens (<code>nxs_*</code> prefix via Bearer or Basic password), or HTTP Basic with username + password.',
     'api.spec':'<strong>Full OpenAPI 3.1 spec</strong> is included in the release zip as <code>docs/api-spec.yaml</code>.',
     'sb.scanning':'Image Scanning',
+    'sb.oci.sbom':'OCI SBOMs & Signing',
     'scan.title':'Image Scanning',
+    'oci-sbom.title':'OCI SBOMs & Local Signing',
+    'oci-sbom.sub':'Create an SBOM on demand and attach a local-key signature to a hosted Docker/OCI image. Nexspence binds both OCI 1.1 artifacts to the resolved manifest digest.',
+    'oci-sbom.scope':'<strong>Administrator action, hosted images only.</strong> These actions run only when selected in Browse or requested through the API. Image pushes do not trigger SBOM generation or signing.',
+    'oci-sbom.configure.sep':'Configure Syft and the local key',
+    'oci-sbom.configure.desc':'Install Syft on the Nexspence host and configure its executable. Mount or install a Cosign-compatible PEM signing key on that host; encrypted PEM keys are supported. Keep the key owner-readable only (mode <code>0600</code>). The key and password are never exposed by the API.',
+    'oci-sbom.rotate':'Configuration is read at startup. To rotate the key, replace the file and restart Nexspence. The readiness endpoint exposes status only and never returns the key or password.',
+    'oci-sbom.use.sep':'Generate and sign in Browse',
+    'oci-sbom.step1':'Open Browse and choose a hosted Docker/OCI repository.',
+    'oci-sbom.step2':'Select an image tag or manifest. When Syft and the local key are ready, the panel enables <strong>Generate SBOM</strong> and <strong>Sign image</strong>.',
+    'oci-sbom.step3':'Run either action. Nexspence resolves the tag to its immutable digest and publishes the resulting referrer; the Referrers list refreshes when publishing completes.',
+    'oci-sbom.formats':'The default output is SPDX JSON. Set <code>format</code> to <code>cyclonedx-json</code> for CycloneDX JSON. Signing uses a Cosign-compatible simple-signing payload and local PEM key; no keyless service or transparency log is contacted.',
+    'oci-sbom.api.sep':'API',
+    'oci-sbom.readback':'Successful responses include the artifact digest and subject digest. Referrers can be read with <code>GET /api/v1/browse/repositories/{repository}/oci-referrers?image=…&amp;reference=…</code> or through OCI 1.1 registry clients.',
+    'oci-sbom.trouble':'<strong>If an action is unavailable:</strong> check <code>GET /api/v1/security/sbom</code>, the configured Syft path, the PEM key permissions/password, registry credentials, and the configured timeout/output cap. A proxy repository is not a publishing target.',
     'scan.sub':'Nexspence scans Maven, npm, PyPI and Cargo packages against OSV.dev out of the box. Scanning Docker and OCI <em>images</em> uses Trivy, which you supply — the nexspence image does not contain it.',
     'scan.why':'<strong>Why you supply it:</strong> Trivy is ~150 MB of third-party software that used to ride inside every nexspence image whether or not anyone scanned, pinned to a version nobody chose and unchangeable without a nexspence release. Supplying it yourself means you pick the version and update it on your own schedule.',
     'scan.states.sep':'What Nexspence Reports',
@@ -2218,6 +2280,7 @@ const TRANSLATIONS={
     'scan.trap':'<strong>Trap — a host binary in a container.</strong> Only Aqua Security\'s official static Linux build runs inside the nexspence container. Trivy from community distribution packages, Homebrew, or macOS is built for a different environment and lands in the <code>broken</code> state. When in doubt, copy the binary out of the <code>aquasec/trivy</code> image, which is known to run there as uid 1000. Full reference, including every configuration key: <a href="https://github.com/nexspence/nexspence/blob/main/docs/scanning.md" target="_blank" rel="noreferrer">docs/scanning.md</a>.',
     'upg.v2.alert':'<strong>Upgrading to v2.0.0 — image scanning needs a Trivy you supply.</strong> The v2.0.0 image no longer contains Trivy. Everything else upgrades as usual, but scanning of Docker and OCI images stops until you supply the binary — see <strong>Image Scanning</strong> under Advanced. Package scanning (Maven, npm, PyPI, Cargo) is unaffected: it uses OSV.dev and never needed Trivy. Existing scan results stay in the database and stay visible.',
     'sec.scanning.pointer':'<strong>Looking for vulnerability scanning?</strong> Maven, npm, PyPI and Cargo packages are scanned against OSV.dev with no setup. Docker and OCI <em>images</em> need a Trivy binary you supply — the whole procedure is on the <a href="#sec-scanning">Image Scanning</a> page.',
+    'sec.oci-sbom.pointer':'<strong>Looking for SBOM generation or local signing?</strong> Create SPDX/CycloneDX SBOMs and Cosign-compatible signatures for hosted OCI images on demand. See <a href="#sec-oci-supply-chain">OCI SBOMs &amp; Local Signing</a>.',
     'promo.docker.note':'<strong>Docker and OCI images promote whole.</strong> Promoting a tag (or a manifest by digest) also copies its digest manifest, the config and every layer blob — and, for a multi-arch image index, each platform manifest with its blobs — so the target repository can serve <code>docker pull</code>. Blobs the target already holds are skipped. If any referenced blob is missing from the source, the promotion is refused and nothing is copied. The rule\'s path filter, scan gate and approval apply to the tag you promote, not to each blob.',
     'promo.scan.needs':'<strong>The scan gate needs a scanner.</strong> For Docker and OCI images that means a Trivy binary you supply — see <a href="#sec-scanning">Image Scanning</a>. Without one, a rule requiring a passing scan refuses every promotion of an image, because there is no scan to pass.',
     'qs.scanning.pointer':'<strong>Scanning Docker/OCI images?</strong> That needs a Trivy binary you supply — nexspence does not ship one. It is one Helm value or one compose profile: see <a href="#sec-scanning">Image Scanning</a>. Package formats (Maven, npm, PyPI, Cargo) scan against OSV.dev with no setup at all.',
@@ -2580,7 +2643,22 @@ const TRANSLATIONS={
     'api.auth.desc':'JWT Bearer-токен (из <code>POST /api/v1/auth/login</code>), API-токены (префикс <code>nxs_*</code> через Bearer или Basic-пароль) или HTTP Basic.',
     'api.spec':'<strong>Полная спецификация OpenAPI 3.1</strong> включена в архив релиза как <code>docs/api-spec.yaml</code>.',
     'sb.scanning':'Сканирование образов',
+    'sb.oci.sbom':'SBOM и подпись OCI',
     'scan.title':'Сканирование образов',
+    'oci-sbom.title':'SBOM и локальная подпись OCI-образов',
+    'oci-sbom.sub':'Создавайте SBOM по запросу и прикрепляйте подпись локальным ключом к hosted Docker/OCI-образу. Nexspence связывает оба OCI 1.1 артефакта с разрешённым digest манифеста.',
+    'oci-sbom.scope':'<strong>Действие администратора только для hosted-образов.</strong> Оно запускается только из Browse или через API. Push образа не запускает генерацию SBOM и подпись.',
+    'oci-sbom.configure.sep':'Настройка Syft и локального ключа',
+    'oci-sbom.configure.desc':'Установите Syft на хост Nexspence и укажите путь к бинарному файлу. Смонтируйте или установите туда PEM-ключ для подписи, совместимый с Cosign; поддерживаются зашифрованные PEM-ключи. Доступ к файлу оставьте только владельцу (режим <code>0600</code>). API не возвращает ключ или пароль.',
+    'oci-sbom.rotate':'Настройки читаются при старте. Для ротации замените файл и перезапустите Nexspence. Endpoint готовности сообщает статус и не возвращает ключ или пароль.',
+    'oci-sbom.use.sep':'Генерация и подпись в Browse',
+    'oci-sbom.step1':'Откройте Browse и выберите hosted Docker/OCI-репозиторий.',
+    'oci-sbom.step2':'Выберите тег образа или манифест. Когда Syft и локальный ключ готовы, панель активирует кнопки <strong>Generate SBOM</strong> и <strong>Sign image</strong>.',
+    'oci-sbom.step3':'Запустите нужное действие. Nexspence разрешит тег в неизменяемый digest и опубликует referrer; список Referrers обновится после публикации.',
+    'oci-sbom.formats':'По умолчанию создаётся SPDX JSON. Для CycloneDX JSON укажите <code>format: cyclonedx-json</code>. Подпись использует Cosign-совместимый simple-signing payload и локальный PEM-ключ; внешние keyless-сервисы и журналы прозрачности не используются.',
+    'oci-sbom.api.sep':'API',
+    'oci-sbom.readback':'Успешный ответ содержит digest артефакта и subject digest. Referrers доступны через <code>GET /api/v1/browse/repositories/{repository}/oci-referrers?image=…&amp;reference=…</code> и OCI 1.1 клиенты.',
+    'oci-sbom.trouble':'<strong>Если действие недоступно:</strong> проверьте <code>GET /api/v1/security/sbom</code>, путь к Syft, права на PEM-файл и пароль, credentials реестра, timeout и ограничение размера. Публикация в proxy-репозиторий не поддерживается.',
     'scan.sub':'Пакеты Maven, npm, PyPI и Cargo Nexspence сканирует через OSV.dev из коробки. Для Docker- и OCI-<em>образов</em> используется Trivy, который вы предоставляете сами — в образе nexspence его нет.',
     'scan.why':'<strong>Почему вы предоставляете его сами:</strong> Trivy — это ~150 МБ стороннего софта, который раньше ехал внутри каждого образа nexspence независимо от того, сканирует кто-нибудь или нет, зафиксированный в версии, которую никто не выбирал, и необновляемый без релиза nexspence. Предоставляя его сами, вы выбираете версию и обновляете её по своему графику.',
     'scan.states.sep':'Что сообщает Nexspence',
@@ -2613,6 +2691,7 @@ const TRANSLATIONS={
     'scan.trap':'<strong>Ловушка — хостовый бинарь в контейнере.</strong> Внутри контейнера nexspence работает только официальная статическая Linux-сборка Aqua Security. Trivy из community-пакетов дистрибутивов, Homebrew или macOS собран для другого окружения и попадёт в состояние <code>broken</code>. Если сомневаетесь — скопируйте бинарь из образа <code>aquasec/trivy</code>: он заведомо работает там под uid 1000. Полный справочник, включая все ключи конфигурации: <a href="https://github.com/nexspence/nexspence/blob/main/docs/scanning.md" target="_blank" rel="noreferrer">docs/scanning.md</a>.',
     'upg.v2.alert':'<strong>Обновление до v2.0.0 — сканированию образов нужен ваш Trivy.</strong> В образе v2.0.0 больше нет Trivy. Всё остальное обновляется как обычно, но сканирование Docker- и OCI-образов не работает, пока вы не предоставите бинарь — см. <strong>Сканирование образов</strong> в разделе Advanced. Сканирования пакетов (Maven, npm, PyPI, Cargo) это не касается: оно идёт через OSV.dev и никогда не требовало Trivy. Уже сохранённые результаты сканов остаются в базе и остаются видны.',
     'sec.scanning.pointer':'<strong>Ищете сканирование уязвимостей?</strong> Пакеты Maven, npm, PyPI и Cargo сканируются через OSV.dev без какой-либо настройки. Для Docker- и OCI-<em>образов</em> нужен бинарь Trivy, который вы предоставляете сами — вся процедура на странице <a href="#sec-scanning">Сканирование образов</a>.',
+    'sec.oci-sbom.pointer':'<strong>Ищете генерацию SBOM или локальную подпись?</strong> Создавайте SPDX/CycloneDX SBOM и Cosign-совместимые подписи для hosted OCI-образов по запросу. См. раздел <a href="#sec-oci-supply-chain">SBOM и локальная подпись OCI</a>.',
     'promo.docker.note':'<strong>Docker- и OCI-образы продвигаются целиком.</strong> Продвижение тега (или манифеста по дайджесту) копирует и манифест по дайджесту, и конфиг, и все слои, а для мультиархитектурного индекса — манифест каждой платформы с его блобами, так что из целевого репозитория работает <code>docker pull</code>. Блобы, которые уже есть в цели, пропускаются. Если в источнике нет хоть одного блоба, продвижение отклоняется и ничего не копируется. Фильтр пути, проверка сканирования и подтверждение правила применяются к продвигаемому тегу, а не к каждому блобу.',
     'promo.scan.needs':'<strong>Проверке скана нужен сканер.</strong> Для Docker- и OCI-образов это бинарь Trivy, который вы предоставляете сами — см. <a href="#sec-scanning">Сканирование образов</a>. Без него правило с требованием успешного скана отклонит любое продвижение образа: проходить просто нечего.',
     'qs.scanning.pointer':'<strong>Сканируете Docker/OCI-образы?</strong> Для этого нужен бинарь Trivy, который вы предоставляете сами — nexspence его не поставляет. Это одно значение в Helm или один профиль compose: см. <a href="#sec-scanning">Сканирование образов</a>. Пакетные форматы (Maven, npm, PyPI, Cargo) сканируются через OSV.dev вообще без настройки.',

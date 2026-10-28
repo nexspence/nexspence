@@ -17,7 +17,8 @@ func TestSBOMGenerateUsesFormatImageAndRegistryCredentials(t *testing.T) {
 	var gotBin string
 	var gotArgs, gotEnv []string
 	svc := NewSBOMService(SyftOptions{Enabled: true, Bin: "/bin/echo", Timeout: time.Minute, MaxOutputBytes: 1024, DefaultFormat: "spdx-json"}).
-		WithCredentials("registry-user", "registry-pass")
+		WithCredentials("registry-user", "registry-pass").
+		WithRegistryURL("http://localhost:8081")
 	svc.runner = func(_ context.Context, bin string, args, env []string, _ int64) ([]byte, []byte, error) {
 		gotBin, gotArgs, gotEnv = bin, args, env
 		return []byte(`{"spdxVersion":"SPDX-2.3"}`), nil, nil
@@ -30,6 +31,22 @@ func TestSBOMGenerateUsesFormatImageAndRegistryCredentials(t *testing.T) {
 	assert.Equal(t, []string{"scan", "localhost:8081/repository/oci/a/b:1.2", "--output", "cyclonedx-json"}, gotArgs)
 	assert.Contains(t, gotEnv, "SYFT_REGISTRY_AUTH_USERNAME=registry-user")
 	assert.Contains(t, gotEnv, "SYFT_REGISTRY_AUTH_PASSWORD=registry-pass")
+	assert.Contains(t, gotEnv, "SYFT_REGISTRY_AUTH_AUTHORITY=localhost:8081")
+	assert.Contains(t, gotEnv, "SYFT_REGISTRY_INSECURE_USE_HTTP=true")
+}
+
+func TestSBOMRegistryURLKeepsTLSForHTTPSRegistries(t *testing.T) {
+	var gotEnv []string
+	svc := NewSBOMService(SyftOptions{Enabled: true, Bin: "/bin/echo", Timeout: time.Minute, MaxOutputBytes: 1024, DefaultFormat: "spdx-json"}).
+		WithRegistryURL("https://registry.example:5443/prefix")
+	svc.runner = func(_ context.Context, _ string, _ []string, env []string, _ int64) ([]byte, []byte, error) {
+		gotEnv = env
+		return []byte("{}"), nil, nil
+	}
+	_, err := svc.Generate(context.Background(), "registry.example:5443/prefix/repository/oci/app:1", "")
+	require.NoError(t, err)
+	assert.Contains(t, gotEnv, "SYFT_REGISTRY_AUTH_AUTHORITY=registry.example:5443")
+	assert.NotContains(t, gotEnv, "SYFT_REGISTRY_INSECURE_USE_HTTP=true")
 }
 
 func TestSBOMGenerateDefaultsFormatAndRejectsFlagShapedImage(t *testing.T) {

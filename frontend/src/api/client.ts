@@ -530,10 +530,10 @@ export const nexspenceApi = {
   // Browse — what refers to an image manifest (signatures, SBOMs, attestations).
   // A referrer only points at its subject, never the other way round, so this is
   // the only way the UI can show them grouped under the image they describe.
-  getOCIReferrers: (repository: string, image: string, digest: string) =>
+  getOCIReferrers: (repository: string, image: string, reference: string) =>
     apiClient.get<OCIReferrersResponse>(
       `/api/v1/browse/repositories/${encodeURIComponent(repository)}/oci-referrers`,
-      { params: { image, digest } },
+      { params: { image, reference } },
     ),
 
   // On-demand SBOM generation and local signing for hosted OCI images.

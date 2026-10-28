@@ -517,10 +517,13 @@ describe('BrowsePage — Docker tree', () => {
       http.get('/service/rest/v1/components/:id', () => HttpResponse.json(dockerDetail)),
       http.get('/api/v1/components/:id/scan', () => new HttpResponse(null, { status: 204 })),
       http.get('/api/v1/security/sbom', () => HttpResponse.json({ syft: { state: 'ready', message: 'Syft ready' }, signingReady: true })),
-      http.get('/api/v1/browse/repositories/:name/oci-referrers', () => HttpResponse.json({
+      http.get('/api/v1/browse/repositories/:name/oci-referrers', ({ request }) => {
+        expect(new URL(request.url).searchParams.get('reference')).toBe('latest')
+        return HttpResponse.json({
         repository: 'docker-hosted', image: 'myapp', subject: 'sha256:abc', source: 'local',
         referrers: publishedSBOM ? [{ componentId: 'sbom1', reference: 'sha256:sbom', digest: 'sha256:sbom', artifactType: 'sbom' }] : [],
-      })),
+        })
+      }),
       http.post('/api/v1/browse/repositories/:name/oci-sbom', async ({ request }) => {
         const body = await request.json() as { imageName: string; reference: string; format: string }
         expect(body).toEqual({ imageName: 'myapp', reference: 'latest', format: 'spdx-json' })

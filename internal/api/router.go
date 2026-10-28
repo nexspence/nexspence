@@ -277,7 +277,8 @@ func NewRouter(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, log 
 		Timeout:        cfg.SBOM.Timeout,
 		MaxOutputBytes: cfg.SBOM.MaxOutputBytes,
 		DefaultFormat:  cfg.SBOM.DefaultFormat,
-	}).WithCredentials(cfg.Bootstrap.AdminUsername, cfg.Bootstrap.AdminPassword)
+	}).WithCredentials(cfg.Bootstrap.AdminUsername, cfg.Bootstrap.AdminPassword).
+		WithRegistryURL(cfg.HTTP.BaseURL)
 	signingSvc := service.NewLocalSigningService(service.SigningOptions{
 		Enabled:        cfg.SBOM.Signing.Enabled,
 		PrivateKeyPath: cfg.SBOM.Signing.PrivateKeyPath,

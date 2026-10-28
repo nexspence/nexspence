@@ -34,10 +34,12 @@ type syftRunner func(context.Context, string, []string, []string, int64) ([]byte
 // SBOMService runs Syft on demand. It has no upload hook and never generates
 // SBOMs automatically.
 type SBOMService struct {
-	options  SyftOptions
-	username string
-	password string
-	runner   syftRunner
+	options           SyftOptions
+	registryAuthority string
+	registryUseHTTP   bool
+	username          string
+	password          string
+	runner            syftRunner
 }
 
 func NewSBOMService(options SyftOptions) *SBOMService {
@@ -60,6 +62,21 @@ func NewSBOMService(options SyftOptions) *SBOMService {
 // environment settings rather than command-line arguments.
 func (s *SBOMService) WithCredentials(username, password string) *SBOMService {
 	s.username, s.password = username, password
+	return s
+}
+
+// WithRegistryURL configures Syft for this instance's registry authority and
+// transport. Syft uses these settings to scope credentials and to pull from
+// local HTTP installations without downgrading HTTPS registries.
+func (s *SBOMService) WithRegistryURL(registryURL string) *SBOMService {
+	u, err := url.Parse(strings.TrimSpace(registryURL))
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		s.registryAuthority = ""
+		s.registryUseHTTP = false
+		return s
+	}
+	s.registryAuthority = u.Host
+	s.registryUseHTTP = u.Scheme == "http"
 	return s
 }
 
@@ -109,7 +126,9 @@ func (s *SBOMService) Generate(ctx context.Context, imageRef, format string) ([]
 	callCtx, cancel := context.WithTimeout(ctx, s.options.Timeout)
 	defer cancel()
 	args := []string{"scan", imageRef, "--output", format}
-	out, stderr, runErr := s.runner(callCtx, bin, args, syftEnv(os.Environ(), s.username, s.password), s.options.MaxOutputBytes)
+	out, stderr, runErr := s.runner(callCtx, bin, args,
+		syftEnv(os.Environ(), s.registryAuthority, s.registryUseHTTP, s.username, s.password),
+		s.options.MaxOutputBytes)
 	if int64(len(out)) > s.options.MaxOutputBytes || errors.Is(runErr, ErrSBOMOutputLimit) {
 		return nil, fmt.Errorf("Syft output exceeds configured limit of %d bytes", s.options.MaxOutputBytes)
 	}
@@ -129,13 +148,27 @@ func (s *SBOMService) Generate(ctx context.Context, imageRef, format string) ([]
 	return out, nil
 }
 
-func syftEnv(parent []string, username, password string) []string {
-	env := append([]string(nil), parent...)
+func syftEnv(parent []string, authority string, useHTTP bool, username, password string) []string {
+	env := make([]string, 0, len(parent)+4)
+	for _, item := range parent {
+		key, _, _ := strings.Cut(item, "=")
+		switch key {
+		case "SYFT_REGISTRY_AUTH_AUTHORITY", "SYFT_REGISTRY_AUTH_USERNAME", "SYFT_REGISTRY_AUTH_PASSWORD", "SYFT_REGISTRY_INSECURE_USE_HTTP":
+			continue
+		}
+		env = append(env, item)
+	}
+	if authority != "" {
+		env = append(env, "SYFT_REGISTRY_AUTH_AUTHORITY="+authority)
+	}
 	if username != "" {
 		env = append(env, "SYFT_REGISTRY_AUTH_USERNAME="+username)
 	}
 	if password != "" {
 		env = append(env, "SYFT_REGISTRY_AUTH_PASSWORD="+password)
+	}
+	if useHTTP {
+		env = append(env, "SYFT_REGISTRY_INSECURE_USE_HTTP=true")
 	}
 	return env
 }
