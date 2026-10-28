@@ -2,8 +2,10 @@ package service
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"strings"
@@ -190,4 +192,33 @@ func boundedText(data []byte, max int) string {
 		return string(data[:max]) + "…"
 	}
 	return string(data)
+}
+
+// DockerScanImageDigestRef builds an OCI pull reference pinned to an immutable
+// manifest digest in a repository served by this Nexspence instance.
+func DockerScanImageDigestRef(baseURL, repoName, imageName, digest string) string {
+	baseURL = strings.TrimSpace(baseURL)
+	repoName = strings.Trim(strings.TrimSpace(repoName), "/")
+	imageName = strings.Trim(strings.TrimSpace(imageName), "/")
+	if baseURL == "" || repoName == "" || imageName == "" || !validSBOMDigest(digest) {
+		return ""
+	}
+	u, err := url.Parse(baseURL)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	prefix := strings.TrimSuffix(strings.TrimSpace(u.Path), "/")
+	if prefix == "/" {
+		prefix = ""
+	}
+	return u.Host + prefix + "/repository/" + repoName + "/" + imageName + "@" + digest
+}
+
+func validSBOMDigest(digest string) bool {
+	algorithm, value, ok := strings.Cut(digest, ":")
+	if !ok || algorithm != "sha256" || len(value) != 64 {
+		return false
+	}
+	decoded, err := hex.DecodeString(value)
+	return err == nil && len(decoded) == 32
 }
