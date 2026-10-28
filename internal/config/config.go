@@ -584,6 +584,7 @@ type SyftConfig struct {
 type SigningConfig struct {
 	Enabled        bool   `mapstructure:"enabled"`
 	PrivateKeyPath string `mapstructure:"private_key_path"`
+	Password       string `mapstructure:"password"`
 }
 
 func validateSBOM(c SBOMConfig) error {
@@ -754,6 +755,7 @@ func Load(path string) (*Config, error) {
 	v.SetDefault("sbom.default_format", "spdx-json")
 	v.SetDefault("sbom.signing.enabled", false)
 	v.SetDefault("sbom.signing.private_key_path", "")
+	v.SetDefault("sbom.signing.password", "")
 	// Nightly, off-peak: a full re-scan re-queries OSV.dev per component and
 	// re-runs Trivy per image.
 	v.SetDefault("scan.schedule", "0 3 * * *")

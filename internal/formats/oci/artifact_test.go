@@ -30,3 +30,17 @@ func TestBuildArtifactManifest_RejectsInvalidDescriptors(t *testing.T) {
 	_, err := BuildArtifactManifest("", mediaTypeOCIManifest, "sha256:abcd", 1, "application/spdx+json", "sha256:abcd", 1)
 	require.Error(t, err)
 }
+
+func TestBuildArtifactManifest_CosignSignatureAnnotationIsOnLayer(t *testing.T) {
+	subject := "sha256:" + strings.Repeat("a", 64)
+	layer := "sha256:" + strings.Repeat("b", 64)
+	body, err := BuildArtifactManifestWithLayerAnnotations("application/vnd.dev.cosign.artifact.sig.v1+json",
+		mediaTypeOCIManifest, subject, 100, "application/vnd.dev.cosign.simplesigning.v1+json", layer, 210,
+		map[string]string{"dev.cosignproject.cosign/signature": "base64-signature"})
+	require.NoError(t, err)
+	var got map[string]any
+	require.NoError(t, json.Unmarshal(body, &got))
+	annotations := got["layers"].([]any)[0].(map[string]any)["annotations"].(map[string]any)
+	assert.Equal(t, "base64-signature", annotations["dev.cosignproject.cosign/signature"])
+	assert.Equal(t, subject, got["subject"].(map[string]any)["digest"])
+}

@@ -462,3 +462,4 @@ sbom:
   signing:
     enabled: false
     private_key_path: "" # e.g. /run/secrets/cosign.key; never expose the file through the API
+    password: "" # encrypted Cosign key password; prefer NEXSPENCE_SBOM_SIGNING_PASSWORD

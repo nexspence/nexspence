@@ -29,9 +29,10 @@ type PublishedArtifact struct {
 }
 
 type artifactDescriptor struct {
-	MediaType string `json:"mediaType"`
-	Digest    string `json:"digest"`
-	Size      int64  `json:"size"`
+	MediaType   string            `json:"mediaType"`
+	Digest      string            `json:"digest"`
+	Size        int64             `json:"size"`
+	Annotations map[string]string `json:"annotations,omitempty"`
 }
 
 type artifactManifest struct {
@@ -46,6 +47,10 @@ type artifactManifest struct {
 // BuildArtifactManifest creates a plain OCI 1.1 artifact manifest with one
 // payload layer and an immutable subject descriptor.
 func BuildArtifactManifest(artifactType, subjectMediaType, subjectDigest string, subjectSize int64, layerMediaType, layerDigest string, layerSize int64) ([]byte, error) {
+	return BuildArtifactManifestWithLayerAnnotations(artifactType, subjectMediaType, subjectDigest, subjectSize, layerMediaType, layerDigest, layerSize, nil)
+}
+
+func BuildArtifactManifestWithLayerAnnotations(artifactType, subjectMediaType, subjectDigest string, subjectSize int64, layerMediaType, layerDigest string, layerSize int64, layerAnnotations map[string]string) ([]byte, error) {
 	if strings.TrimSpace(artifactType) == "" || strings.TrimSpace(layerMediaType) == "" {
 		return nil, errors.New("artifact type and layer media type are required")
 	}
@@ -65,7 +70,7 @@ func BuildArtifactManifest(artifactType, subjectMediaType, subjectDigest string,
 		MediaType:     mediaTypeOCIManifest,
 		ArtifactType:  artifactType,
 		Config:        config,
-		Layers:        []artifactDescriptor{{MediaType: layerMediaType, Digest: layerDigest, Size: layerSize}},
+		Layers:        []artifactDescriptor{{MediaType: layerMediaType, Digest: layerDigest, Size: layerSize, Annotations: layerAnnotations}},
 		Subject:       artifactDescriptor{MediaType: subjectMediaType, Digest: subjectDigest, Size: subjectSize},
 	}
 	return json.Marshal(manifest)
@@ -75,6 +80,10 @@ func BuildArtifactManifest(artifactType, subjectMediaType, subjectDigest string,
 // manifest under a hosted OCI image. The manifest is written last, so a failed
 // earlier write cannot create a discoverable but incomplete referrer.
 func PublishArtifact(ctx context.Context, deps formats.Deps, repoName, imageName, subjectDigest, artifactType, layerMediaType string, payload []byte) (*PublishedArtifact, error) {
+	return PublishArtifactWithLayerAnnotations(ctx, deps, repoName, imageName, subjectDigest, artifactType, layerMediaType, payload, nil)
+}
+
+func PublishArtifactWithLayerAnnotations(ctx context.Context, deps formats.Deps, repoName, imageName, subjectDigest, artifactType, layerMediaType string, payload []byte, layerAnnotations map[string]string) (*PublishedArtifact, error) {
 	if strings.TrimSpace(repoName) == "" || !validOCIImageName(imageName) {
 		return nil, errors.New("repository and valid OCI image name are required")
 	}
@@ -103,8 +112,8 @@ func PublishArtifact(ctx context.Context, deps formats.Deps, repoName, imageName
 	}
 
 	payloadDigest := sha256Digest(payload)
-	manifestBody, err := BuildArtifactManifest(artifactType, subjectAsset.ContentType, subjectDigest, subjectAsset.SizeBytes,
-		layerMediaType, payloadDigest, int64(len(payload)))
+	manifestBody, err := BuildArtifactManifestWithLayerAnnotations(artifactType, subjectAsset.ContentType, subjectDigest, subjectAsset.SizeBytes,
+		layerMediaType, payloadDigest, int64(len(payload)), layerAnnotations)
 	if err != nil {
 		return nil, err
 	}

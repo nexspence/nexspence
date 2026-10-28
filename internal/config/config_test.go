@@ -865,6 +865,7 @@ func TestLoad_SBOMExplicitSettingsAndEnvironment(t *testing.T) {
 	content := "database:\n  dsn: \"postgres://u:p@localhost:5432/db?sslmode=disable\"\nauth:\n  jwt_secret: \"a-unique-production-secret-at-least-32b\"\nsbom:\n  enabled: true\n  timeout: 2m\n  max_output_bytes: 1048576\n  default_format: cyclonedx-json\n  syft:\n    bin: /opt/syft\n  signing:\n    enabled: true\n    private_key_path: /run/secrets/cosign.key\n"
 	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
 	t.Setenv("NEXSPENCE_SBOM_TIMEOUT", "3m")
+	t.Setenv("NEXSPENCE_SBOM_SIGNING_PASSWORD", "private-passphrase")
 
 	cfg, err := Load(path)
 	require.NoError(t, err)
@@ -875,6 +876,7 @@ func TestLoad_SBOMExplicitSettingsAndEnvironment(t *testing.T) {
 	assert.Equal(t, "cyclonedx-json", cfg.SBOM.DefaultFormat)
 	assert.True(t, cfg.SBOM.Signing.Enabled)
 	assert.Equal(t, "/run/secrets/cosign.key", cfg.SBOM.Signing.PrivateKeyPath)
+	assert.Equal(t, "private-passphrase", cfg.SBOM.Signing.Password)
 }
 
 func TestLoad_SBOMRejectsInvalidSettings(t *testing.T) {
