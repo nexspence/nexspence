@@ -1,5 +1,7 @@
 # OCI SBOM generation and local image signing
 
+The feature contract and implementation decisions are documented in the [design spec](oci-sbom-local-signing-design.md).
+
 Nexspence can generate an SBOM for a stored hosted Docker/OCI image and attach it as an OCI 1.1 referrer. An administrator can also sign the selected image with a locally configured Cosign-compatible PEM key. These operations are explicit and on demand; image pushes never trigger them.
 
 ## Configure

@@ -159,7 +159,7 @@ View the full site with interactive architecture diagram, install guide, and com
 
 ### OCI, Vulnerabilities & Monitoring
 
-On-demand OCI SBOM generation and local image signing are available for hosted images. See [OCI SBOM and local signing](docs/oci-sbom-signing.md) for setup, permissions, API usage, and troubleshooting.
+On-demand OCI SBOM generation and local image signing are available for hosted images. See the [design contract](docs/oci-sbom-local-signing-design.md) and [operator guide](docs/oci-sbom-signing.md) for configuration, permissions, API usage, and troubleshooting.
 
 <table>
   <tr>
