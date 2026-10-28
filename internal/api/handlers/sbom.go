@@ -24,11 +24,17 @@ import (
 type SBOMHandler struct {
 	deps    formats.Deps
 	svc     *service.SBOMService
+	signer  *service.LocalSigningService
 	baseURL string
 }
 
 func NewSBOMHandler(deps formats.Deps, svc *service.SBOMService, baseURL string) *SBOMHandler {
 	return &SBOMHandler{deps: deps, svc: svc, baseURL: strings.TrimSpace(baseURL)}
+}
+
+func (h *SBOMHandler) WithSigner(signer *service.LocalSigningService) *SBOMHandler {
+	h.signer = signer
+	return h
 }
 
 type generateSBOMRequest struct {
@@ -117,6 +123,72 @@ func (h *SBOMHandler) Generate(c *gin.Context) {
 		SubjectDigest:  published.SubjectDigest,
 		Format:         format,
 	})
+}
+
+// Sign handles POST /api/v1/browse/repositories/:name/oci-signature.
+func (h *SBOMHandler) Sign(c *gin.Context) {
+	var request generateSBOMRequest
+	if err := c.ShouldBindJSON(&request); err != nil || !validSBOMReference(request.ImageName, request.Reference) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "imageName and reference are required"})
+		return
+	}
+	if h.signer == nil || !h.signer.Ready() {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "local image signing key is not configured or unavailable", "signingReady": false})
+		return
+	}
+	ctx := c.Request.Context()
+	repoName := c.Param("name")
+	repo, err := h.deps.Repos.Get(ctx, repoName)
+	if err != nil || repo == nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "repository not found"})
+		return
+	}
+	if !repo.Format.IsOCIRegistry() || repo.Type != domain.TypeHosted {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "image signing requires a hosted OCI repository"})
+		return
+	}
+	if !repo.Online {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "repository is offline"})
+		return
+	}
+	subjectDigest, err := h.subjectDigest(ctx, repoName, request.ImageName, request.Reference)
+	if err != nil {
+		statusCode := http.StatusBadRequest
+		if errors.Is(err, errSubjectNotFound) {
+			statusCode = http.StatusNotFound
+		}
+		if errors.Is(err, errSubjectRead) {
+			statusCode = http.StatusInternalServerError
+		}
+		c.JSON(statusCode, gin.H{"error": err.Error()})
+		return
+	}
+	imageRef := service.DockerScanImageDigestRef(h.baseURL, repoName, request.ImageName, subjectDigest)
+	if imageRef == "" {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not construct an internal OCI image reference"})
+		return
+	}
+	signed, err := h.signer.Sign(ctx, imageRef, subjectDigest)
+	if err != nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": err.Error(), "signingReady": false})
+		return
+	}
+	published, err := oci.PublishArtifactWithLayerAnnotations(ctx, h.deps, repoName, request.ImageName, subjectDigest,
+		signed.ArtifactType, signed.LayerMediaType, signed.Payload,
+		map[string]string{service.CosignSignatureAnnotation: signed.Signature})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("publish signature artifact: %v", err)})
+		return
+	}
+	c.JSON(http.StatusCreated, generateSBOMResponse{ArtifactDigest: published.Digest, ArtifactPath: published.ManifestPath, SubjectDigest: subjectDigest})
+}
+
+// Status reports only capability booleans and tool availability; it never
+// returns the configured key path, key bytes, or passphrase.
+func (h *SBOMHandler) Status(c *gin.Context) {
+	syft := h.svc.Status(c.Request.Context())
+	signingReady := h.signer != nil && h.signer.Ready()
+	c.JSON(http.StatusOK, gin.H{"syft": syft, "signingReady": signingReady})
 }
 
 var (

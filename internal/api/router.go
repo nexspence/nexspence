@@ -278,6 +278,11 @@ func NewRouter(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, log 
 		MaxOutputBytes: cfg.SBOM.MaxOutputBytes,
 		DefaultFormat:  cfg.SBOM.DefaultFormat,
 	}).WithCredentials(cfg.Bootstrap.AdminUsername, cfg.Bootstrap.AdminPassword)
+	signingSvc := service.NewLocalSigningService(service.SigningOptions{
+		Enabled:        cfg.SBOM.Signing.Enabled,
+		PrivateKeyPath: cfg.SBOM.Signing.PrivateKeyPath,
+		Password:       cfg.SBOM.Signing.Password,
+	})
 	// Say once, at boot, what image scanning can do here. Without this the only
 	// way to learn that the binary is missing is to press a button in the UI.
 	st := scanSvc.Scanner(ctx)
@@ -373,7 +378,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, log 
 	// artifacts a registry delete does, from the same stores, with the same
 	// webhook.
 	browseH := handlers.NewBrowseHandler(formatDeps, rbacSvc)
-	sbomH := handlers.NewSBOMHandler(formatDeps, sbomSvc, cfg.HTTP.BaseURL)
+	sbomH := handlers.NewSBOMHandler(formatDeps, sbomSvc, cfg.HTTP.BaseURL).WithSigner(signingSvc)
 	cleanupH := handlers.NewCleanupHandler(cleanupRepo, repoRepo, cleanupSvc, log)
 	auditH := handlers.NewAuditHandler(auditRepo)
 	scanH := handlers.NewScanHandler(scanSvc).WithRBAC(componentRepo, repoRepo, rbacSvc)
@@ -793,6 +798,8 @@ func NewRouter(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, log 
 		// ── Vulnerability scan (trigger) ──────────────────────
 		admin.POST("/api/v1/components/:id/scan", scanH.Scan)
 		admin.POST("/api/v1/browse/repositories/:name/oci-sbom", sbomH.Generate)
+		admin.POST("/api/v1/browse/repositories/:name/oci-signature", sbomH.Sign)
+		admin.GET("/api/v1/security/sbom", sbomH.Status)
 
 		// ── Vulnerability dashboard ────────────────────────────
 		admin.GET("/api/v1/security/summary", scanH.Summary)
