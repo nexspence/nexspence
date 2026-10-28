@@ -507,6 +507,39 @@ describe('BrowsePage — Docker tree', () => {
 
   // A signature or SBOM only points at the image it describes, so the panel is
   // the only place they can be shown grouped under it (#199).
+  it('lets an admin generate an SBOM and sign an OCI image on demand', async () => {
+    const user = userEvent.setup()
+    let publishedSBOM = false
+    const imageTree = structuredClone(dockerTree)
+    imageTree.root.children[0].children[0].children[0].artifactType = 'image'
+    server.use(
+      http.get('/api/v1/browse/repositories/:name/docker-tree', () => HttpResponse.json(imageTree)),
+      http.get('/service/rest/v1/components/:id', () => HttpResponse.json(dockerDetail)),
+      http.get('/api/v1/components/:id/scan', () => new HttpResponse(null, { status: 204 })),
+      http.get('/api/v1/security/sbom', () => HttpResponse.json({ syft: { state: 'ready', message: 'Syft ready' }, signingReady: true })),
+      http.get('/api/v1/browse/repositories/:name/oci-referrers', () => HttpResponse.json({
+        repository: 'docker-hosted', image: 'myapp', subject: 'sha256:abc', source: 'local',
+        referrers: publishedSBOM ? [{ componentId: 'sbom1', reference: 'sha256:sbom', digest: 'sha256:sbom', artifactType: 'sbom' }] : [],
+      })),
+      http.post('/api/v1/browse/repositories/:name/oci-sbom', async ({ request }) => {
+        const body = await request.json() as { imageName: string; reference: string; format: string }
+        expect(body).toEqual({ imageName: 'myapp', reference: 'latest', format: 'spdx-json' })
+        publishedSBOM = true
+        return HttpResponse.json({ artifactDigest: 'sha256:sbom', subjectDigest: 'sha256:abc', format: body.format }, { status: 201 })
+      }),
+      http.post('/api/v1/browse/repositories/:name/oci-signature', () => HttpResponse.json({ artifactDigest: 'sha256:sig', subjectDigest: 'sha256:abc' }, { status: 201 })),
+    )
+    renderBrowse('?repo=docker-hosted')
+    await user.click(await screen.findByText('myapp'))
+    await user.click(await screen.findByText('Tags'))
+    await user.click(await screen.findByText('latest'))
+
+    await user.click(await screen.findByRole('button', { name: 'Generate SBOM' }))
+    expect(await screen.findByText('sha256:sbom')).toBeInTheDocument()
+    await user.click(await screen.findByRole('button', { name: 'Sign image' }))
+    expect(await screen.findByRole('status')).toHaveTextContent('Signature published: sha256:sig')
+  })
+
   it('lists referrers of the selected tag with their friendly labels', async () => {
     const user = userEvent.setup()
     seedDocker()

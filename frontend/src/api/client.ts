@@ -239,6 +239,18 @@ export interface ScannerStatus {
   message: string
 }
 
+export interface SBOMFeatureStatus {
+  syft: ScannerStatus
+  signingReady: boolean
+}
+
+export interface OCIArtifactResponse {
+  artifactDigest: string
+  artifactPath?: string
+  subjectDigest: string
+  format?: string
+}
+
 export interface ReplicationRuleInput {
   name: string
   source_repo: string
@@ -522,6 +534,17 @@ export const nexspenceApi = {
     apiClient.get<OCIReferrersResponse>(
       `/api/v1/browse/repositories/${encodeURIComponent(repository)}/oci-referrers`,
       { params: { image, digest } },
+    ),
+
+  // On-demand SBOM generation and local signing for hosted OCI images.
+  getSBOMStatus: () => apiClient.get<SBOMFeatureStatus>('/api/v1/security/sbom'),
+  generateOCISBOM: (repository: string, body: { imageName: string; reference: string; format: 'spdx-json' | 'cyclonedx-json' }) =>
+    apiClient.post<OCIArtifactResponse>(
+      `/api/v1/browse/repositories/${encodeURIComponent(repository)}/oci-sbom`, body,
+    ),
+  signOCIImage: (repository: string, body: { imageName: string; reference: string }) =>
+    apiClient.post<OCIArtifactResponse>(
+      `/api/v1/browse/repositories/${encodeURIComponent(repository)}/oci-signature`, body,
     ),
 
   // Browse — Raw file tree (path hierarchy from assets)

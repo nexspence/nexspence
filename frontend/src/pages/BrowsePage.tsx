@@ -114,6 +114,7 @@ interface DockerLeafSelection {
   componentId: string
   imageRef?: string
   version?: string
+  artifactType?: string
 }
 
 interface RawTreeNode {
@@ -673,10 +674,11 @@ function GhostBtn({ onClick, title, danger = false, children }: {
   )
 }
 
-function PanelBtn({ onClick, variant = 'default', children }: {
+function PanelBtn({ onClick, variant = 'default', children, disabled = false }: {
   onClick: () => void
   variant?: 'primary' | 'default'
   children: React.ReactNode
+  disabled?: boolean
 }) {
   const [hov, setHov] = useState(false)
   const [act, setAct] = useState(false)
@@ -700,7 +702,7 @@ function PanelBtn({ onClick, variant = 'default', children }: {
         color: hov ? 'var(--holo-text)' : 'var(--holo-text-dim)',
       }
   return (
-    <button type="button" style={style} onClick={onClick}
+    <button type="button" style={{ ...style, opacity: disabled ? 0.5 : 1, cursor: disabled ? 'not-allowed' : style.cursor }} disabled={disabled} onClick={onClick}
       onMouseEnter={() => setHov(true)}
       onMouseLeave={() => { setHov(false); setAct(false) }}
       onMouseDown={() => setAct(true)}
@@ -875,16 +877,47 @@ function ReferrersSection({
   repository,
   imageRef,
   reference,
+  canOperateArtifacts,
 }: {
   repository: string
   imageRef: string
   reference: string
+  canOperateArtifacts: boolean
 }) {
+  const queryClient = useQueryClient()
+  const [actionMessage, setActionMessage] = useState<string | null>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
   const { data, isLoading, error } = useQuery({
     queryKey: ['ociReferrers', repository, imageRef, reference],
     queryFn: () =>
       nexspenceApi.getOCIReferrers(repository, imageRef, reference).then((r) => r.data),
     retry: false,
+  })
+  const { data: featureStatus, error: featureStatusError } = useQuery({
+    queryKey: ['sbomFeatureStatus'],
+    queryFn: () => nexspenceApi.getSBOMStatus().then((r) => r.data),
+    enabled: canOperateArtifacts,
+    retry: false,
+  })
+  const generateSBOM = useMutation({
+    mutationFn: () => nexspenceApi.generateOCISBOM(repository, {
+      imageName: imageRef, reference, format: 'spdx-json',
+    }),
+    onSuccess: async (response) => {
+      setActionError(null)
+      setActionMessage(`SBOM published: ${response.data.artifactDigest}`)
+      await queryClient.invalidateQueries({ queryKey: ['ociReferrers', repository, imageRef, reference] })
+    },
+    onError: (err) => { setActionMessage(null); setActionError(err instanceof Error ? err.message : 'SBOM generation failed') },
+  })
+  const signImage = useMutation({
+    mutationFn: () => nexspenceApi.signOCIImage(repository, { imageName: imageRef, reference }),
+    onSuccess: async (response) => {
+      setActionError(null)
+      setActionMessage(`Signature published: ${response.data.artifactDigest}`)
+      await queryClient.invalidateQueries({ queryKey: ['ociReferrers', repository, imageRef, reference] })
+    },
+    onError: (err) => { setActionMessage(null); setActionError(err instanceof Error ? err.message : 'Image signing failed') },
   })
 
   const referrers = data?.referrers ?? []
@@ -902,6 +935,32 @@ function ReferrersSection({
           </span>
         )}
       </div>
+      {canOperateArtifacts && (
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', paddingTop: 4 }}>
+          <PanelBtn variant="primary" disabled={generateSBOM.isPending || featureStatus?.syft.state !== 'ready'}
+            onClick={() => { setActionMessage(null); setActionError(null); generateSBOM.mutate() }}>
+            {generateSBOM.isPending ? 'Generating SBOM…' : 'Generate SBOM'}
+          </PanelBtn>
+          <PanelBtn disabled={signImage.isPending || !featureStatus?.signingReady}
+            onClick={() => { setActionMessage(null); setActionError(null); signImage.mutate() }}>
+            {signImage.isPending ? 'Signing image…' : 'Sign image'}
+          </PanelBtn>
+        </div>
+      )}
+      {canOperateArtifacts && !featureStatus && <div style={S.muted}>Checking SBOM and signing tools…</div>}
+      {canOperateArtifacts && featureStatusError && (
+        <div role="alert" style={{ fontSize: 12, color: 'var(--holo-c-red-400)' }}>
+          Could not check SBOM/signing readiness
+        </div>
+      )}
+      {canOperateArtifacts && featureStatus?.syft.state !== 'ready' && featureStatus && (
+        <div style={S.muted}>{featureStatus.syft.message}</div>
+      )}
+      {canOperateArtifacts && featureStatus && !featureStatus.signingReady && (
+        <div style={S.muted}>Local signing is disabled or its key is unavailable</div>
+      )}
+      {actionMessage && <div role="status" style={S.muted}>{actionMessage}</div>}
+      {actionError && <div role="alert" style={{ fontSize: 12, color: 'var(--holo-c-red-400)' }}>{actionError}</div>}
       {isLoading && <div style={S.muted}>Loading…</div>}
       {!isLoading && error != null && (
         <div style={{ fontSize: 12, color: 'var(--holo-c-red-400)' }} data-testid="referrers-error">
@@ -937,9 +996,11 @@ function ReferrersSection({
 function DockerBrowseDetailBody({
   comp,
   sel,
+  canOperateArtifacts,
 }: {
   comp: DockerComponentDetail
   sel: DockerLeafSelection
+  canOperateArtifacts: boolean
 }) {
   const primary = pickPrimaryDockerAsset(comp.assets, sel.kind, sel.version ?? '')
   const v2path = nexusV2RegistryPath(sel.imageRef, sel.version, sel.kind)
@@ -993,6 +1054,7 @@ function DockerBrowseDetailBody({
             repository={comp.repository}
             imageRef={sel.imageRef}
             reference={sel.version}
+            canOperateArtifacts={canOperateArtifacts && sel.artifactType === 'image'}
           />
         </div>
       )}
@@ -1577,6 +1639,7 @@ export default function BrowsePage() {
       componentId: node.componentId,
       imageRef: node.imageRef,
       version: node.version ?? node.label,
+      artifactType: node.artifactType,
     })
   }, [])
 
@@ -1788,7 +1851,8 @@ export default function BrowsePage() {
                 <p style={S.muted}>Loading…</p>
               ) : dockerDetail ? (
                 <>
-                  <DockerBrowseDetailBody comp={dockerDetail} sel={dockerSelection} />
+                  <DockerBrowseDetailBody comp={dockerDetail} sel={dockerSelection}
+                    canOperateArtifacts={isAdmin() && selectedRepo?.type === 'hosted'} />
                   <div style={{ marginTop: 12, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                     <PanelBtn onClick={() => setSetupOpen(true)}>
                       <Terminal size={13} /> Set me up
