@@ -34,3 +34,11 @@ const GroupMemberKey = "nexspence.group_member"
 // the fan-out, so a member handler can apply a policy the group itself carries
 // to whatever member answers — the docker/oci pull gate (#641) does.
 const GroupRepoKey = "nexspence.group_repo"
+
+// UpstreamFailureKey is set on the gin context of a group member's request
+// when the member could not answer because its upstream failed — a mirror that
+// refused the request or answered with an error. Such an answer is a miss
+// during the fan-out (the group asks the next member), but the fact itself is
+// kept: when no member can serve, the group reports what broke instead of
+// claiming the artifact does not exist (#847).
+const UpstreamFailureKey = "nexspence.upstream_failure"

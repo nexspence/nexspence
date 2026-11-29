@@ -160,6 +160,15 @@ manifest push limit remains 4 MiB.
   fetched from a proxy upstream (#642)
 - First non-404 wins; sets `X-Nexspence-Source` header
 - Uses `httptest.ResponseRecorder` + `gin.CreateTestContext` isolation
+- A member whose **upstream** failed — a mirror that refused the request or answered with an
+  error — is a miss, not an answer: the group asks the next member instead of serving the
+  failure (#847). The proxy marks such an answer on the member's context
+  (`formats.UpstreamFailureKey`), so the group can report what broke when no member can serve
+  the path — a `502` naming the member and the upstream's status, not a `404` that claims the
+  artifact does not exist. A member's own refusal (a pull gate, a policy) is still relayed.
+- A member that does not answer within `memberAnswerTimeout` (15s) is abandoned and the group
+  moves on: a mirror that hangs must not hold the group. The bound covers the member's *answer*,
+  not the transfer that follows it, so a slow-but-working mirror is never cut off.
 
 First-non-404 is right for content addressed by name or digest and **wrong for an aggregated
 listing**, where the first member shadows every later one. Formats whose index documents must be

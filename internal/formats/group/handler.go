@@ -11,6 +11,7 @@
 package group
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -18,6 +19,8 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -62,6 +65,74 @@ func (h *Handler) ServeHTTP(c *gin.Context) {
 			"error": "group repository is read-only — publish to a member hosted repository",
 		})
 	}
+}
+
+// memberAnswerTimeout bounds how long a group waits for a member to answer.
+//
+// It covers the member's ANSWER, not the transfer that follows it: a member
+// that streams an artifact answers as soon as its first byte arrives, so the
+// bound never cuts a slow-but-working download off. A member whose upstream
+// never answers is abandoned instead, and the group moves on to the next one —
+// a mirror that hangs must not hold the whole group (#847).
+var memberAnswerTimeout = 15 * time.Second
+
+// memberWriter reports the member's status the moment the member writes it.
+//
+// The group needs that moment: a member that has not answered yet must not
+// hold the request, while a member that has answered may still be streaming an
+// artifact of any size. The recorder behind it collects the member's answer.
+type memberWriter struct {
+	http.ResponseWriter
+	once   sync.Once
+	status chan int
+}
+
+func newMemberWriter(rec *httptest.ResponseRecorder) *memberWriter {
+	return &memberWriter{ResponseWriter: rec, status: make(chan int, 1)}
+}
+
+func (w *memberWriter) WriteHeader(code int) {
+	w.once.Do(func() { w.status <- code })
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *memberWriter) Write(b []byte) (int, error) {
+	w.once.Do(func() { w.status <- http.StatusOK })
+	return w.ResponseWriter.Write(b)
+}
+
+// Flush keeps the writer a http.Flusher, as gin's writer expects of the one
+// it wraps.
+func (w *memberWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+// memberCall is a group member being asked for a path.
+type memberCall struct {
+	sub    *gin.Context
+	rec    *httptest.ResponseRecorder
+	status chan int      // the member's status, the moment it writes it
+	done   chan struct{} // closed when the member's handler returned
+	cancel context.CancelFunc
+}
+
+// memberFault is a member that could not answer the group.
+type memberFault struct {
+	member string
+	reason string
+}
+
+// upstreamFailureOf reports the upstream status that broke a member, if the
+// member failed because of its upstream rather than on its own account.
+func upstreamFailureOf(call *memberCall) (int, bool) {
+	v, ok := call.sub.Get(formats.UpstreamFailureKey)
+	if !ok {
+		return 0, false
+	}
+	status, ok := v.(int)
+	return status, ok
 }
 
 func (h *Handler) serveGet(c *gin.Context) {
@@ -110,6 +181,7 @@ func (h *Handler) serveGet(c *gin.Context) {
 		}
 	}
 
+	var fault *memberFault
 	for _, memberRepo := range h.eligibleMembers(ctx, members, repoDef) {
 		memberName := memberRepo.Name
 		if !formats.RuleAllows(rule, filePath) {
@@ -126,13 +198,28 @@ func (h *Handler) serveGet(c *gin.Context) {
 			continue
 		}
 
-		rec := h.callMember(ctx, c, memberName, filePath, handler)
+		call := h.startMember(ctx, c, memberName, filePath, c.Request.URL.RawQuery, handler)
+		if !h.awaitAnswer(call) {
+			// The member did not answer: it cannot serve the path, and the
+			// group must not hold the request for it (#847).
+			if fault == nil {
+				fault = &memberFault{member: memberName, reason: "it did not answer in time"}
+			}
+			continue
+		}
+		<-call.done
 
+		rec := call.rec
 		code := rec.Code
 		if code == 0 {
 			code = http.StatusOK
 		}
 		if code == http.StatusNotFound {
+			// A miss. If the member's upstream is what failed, that is worth
+			// keeping: it is why the group has nothing to serve.
+			if status, ok := upstreamFailureOf(call); ok && fault == nil {
+				fault = &memberFault{member: memberName, reason: fmt.Sprintf("its upstream answered %d", status)}
+			}
 			continue
 		}
 		// A member that failed mid-stream leaves a short body under the
@@ -154,6 +241,16 @@ func (h *Handler) serveGet(c *gin.Context) {
 		if c.Request.Method != http.MethodHead && rec.Body.Len() > 0 {
 			_, _ = io.Copy(c.Writer, rec.Body)
 		}
+		return
+	}
+
+	// Nothing served the path. If a member could not answer, that is the
+	// reason — and it is a different fact from "the artifact does not exist".
+	if fault != nil {
+		c.JSON(http.StatusBadGateway, gin.H{
+			"error": fmt.Sprintf("group %q: no member could serve %q — member %q could not answer: %s",
+				repoName, filePath, fault.member, fault.reason),
+		})
 		return
 	}
 
@@ -234,21 +331,21 @@ func (h *Handler) eligibleMember(ctx context.Context, memberName string, groupDe
 	return memberRepo
 }
 
-// callMember invokes a member's format handler on a cloned request/recorder,
-// asking the question the client asked.
-func (h *Handler) callMember(ctx context.Context, c *gin.Context, memberName, filePath string, handler formats.FormatHandler) *httptest.ResponseRecorder {
-	return h.callMemberWithQuery(ctx, c, memberName, filePath, c.Request.URL.RawQuery, handler)
-}
-
-// callMemberWithQuery is callMember with the member's query spelled out, so a
-// merged index can ask members something the client did not ask literally — see
-// formats.GroupIndexPaginator for why a paginated index must.
-func (h *Handler) callMemberWithQuery(ctx context.Context, c *gin.Context, memberName, filePath, rawQuery string,
+// startMember asks a member for a path and returns the call in flight.
+//
+// The member runs on its own goroutine so that the group can tell "answered"
+// from "still working": a member that never answers is abandoned instead of
+// holding the request (see memberAnswerTimeout).
+func (h *Handler) startMember(ctx context.Context, c *gin.Context, memberName, filePath, rawQuery string,
 	handler formats.FormatHandler,
-) *httptest.ResponseRecorder {
+) *memberCall {
 	rec := httptest.NewRecorder()
-	sub, _ := gin.CreateTestContext(rec)
-	sub.Request = c.Request.Clone(ctx)
+	writer := newMemberWriter(rec)
+	sub, _ := gin.CreateTestContext(writer)
+	// The member's own context, so a member that never answers can be
+	// abandoned without taking the client's request down with it.
+	mctx, cancel := context.WithCancel(ctx)
+	sub.Request = c.Request.Clone(mctx)
 	// Clone deep-copies the URL, so the client's own request is untouched.
 	sub.Request.URL.RawQuery = rawQuery
 	sub.Params = gin.Params{
@@ -258,9 +355,41 @@ func (h *Handler) callMemberWithQuery(ctx context.Context, c *gin.Context, membe
 	sub.Set(formats.GroupMemberKey, true)
 	sub.Set(formats.GroupRepoKey, c.Param("repoName"))
 	copyPrincipal(c, sub)
-	handler.ServeHTTP(sub)
-	sub.Writer.WriteHeaderNow() // flush buffered status to rec.Code
-	return rec
+	call := &memberCall{
+		sub:    sub,
+		rec:    rec,
+		status: writer.status,
+		done:   make(chan struct{}),
+		cancel: cancel,
+	}
+	go func() {
+		defer close(call.done)
+		defer cancel()
+		handler.ServeHTTP(sub)
+		sub.Writer.WriteHeaderNow() // flush buffered status to rec.Code
+	}()
+	return call
+}
+
+// awaitAnswer waits for the member to answer and reports whether it did.
+//
+// A member that answered may still be streaming its body — that takes as long
+// as the artifact takes and is not the group's business to bound. A member
+// that did not answer is abandoned: its upstream fetch goes on in the
+// background and warms the member's cache for the next request.
+func (h *Handler) awaitAnswer(call *memberCall) bool {
+	timer := time.NewTimer(memberAnswerTimeout)
+	defer timer.Stop()
+	select {
+	case <-call.status:
+		// The member has answered; the bound no longer applies to its body.
+		return true
+	case <-call.done:
+		return true
+	case <-timer.C:
+		call.cancel()
+		return false
+	}
 }
 
 // principalKeys are the gin context keys the auth middleware leaves the
@@ -364,6 +493,15 @@ func (h *Handler) serveMergedIndex(c *gin.Context, repoDef *domain.Repository, m
 	c.Data(http.StatusOK, contentType, body)
 }
 
+// silentMember is the answer of a member that never answered at all: nothing
+// to relay but the fact that it did not.
+func silentMember() *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	rec.Code = http.StatusBadGateway
+	rec.Body = bytes.NewBufferString(`{"error":"member did not answer in time"}`)
+	return rec
+}
+
 // memberFailure is a member answer the merger calls fatal — the member could not
 // be consulted, so the group must not present a result merged around it.
 type memberFailure struct {
@@ -405,13 +543,32 @@ func (h *Handler) collectIndexParts(c *gin.Context, repoDef *domain.Repository, 
 			continue
 		}
 
-		rec := h.callMemberWithQuery(ctx, c, memberName, source, memberQuery, handler)
+		call := h.startMember(ctx, c, memberName, source, memberQuery, handler)
+		if !h.awaitAnswer(call) {
+			// A member that did not answer could not be consulted at all: for a
+			// strict merger that is fatal (a listing must never be quietly
+			// short), for the others the member contributes nothing.
+			if strict != nil && strict.GroupIndexMemberFailureIsFatal(source, http.StatusBadGateway) {
+				return nil, nil, &memberFailure{member: memberName, rec: silentMember()}
+			}
+			continue
+		}
+		<-call.done
+
+		rec := call.rec
 		code := rec.Code
 		if code == 0 {
 			code = http.StatusOK
 		}
-		if code < 200 || code > 299 {
-			if strict != nil && strict.GroupIndexMemberFailureIsFatal(source, code) {
+		// The upstream's own status when the member failed because of it: the
+		// member answered with a miss, but the fact that broke is what the
+		// strict merger judges.
+		status := code
+		if upstreamStatus, ok := upstreamFailureOf(call); ok {
+			status = upstreamStatus
+		}
+		if status < 200 || status > 299 {
+			if strict != nil && strict.GroupIndexMemberFailureIsFatal(source, status) {
 				return nil, nil, &memberFailure{member: memberName, rec: rec}
 			}
 			continue

@@ -665,6 +665,10 @@ func fetchAndCache(c *gin.Context, d formats.Deps, repo *domain.Repository,
 	if err != nil {
 		release(outcome{err: err})
 		DispatchProxyError(d, repo.Name, repoRelativePath, upstream, err)
+		if upstreamMiss(c, http.StatusBadGateway) {
+			c.Status(http.StatusNotFound)
+			return nil
+		}
 		c.JSON(http.StatusBadGateway, gin.H{"error": "upstream fetch failed: " + err.Error()})
 		return nil
 	}
@@ -683,6 +687,13 @@ func fetchAndCache(c *gin.Context, d formats.Deps, repo *domain.Repository,
 
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		release(outcome{status: resp.StatusCode})
+		// A 404 is "not there" — a miss the group understands already. Any
+		// other status means the member could not answer, and a member that
+		// could not answer must not decide what the group serves (#847).
+		if resp.StatusCode != http.StatusNotFound && upstreamMiss(c, resp.StatusCode) {
+			c.Status(http.StatusNotFound)
+			return nil
+		}
 		copyRespHeaders(c.Writer.Header(), resp.Header)
 		c.Status(resp.StatusCode)
 		c.Writer.WriteHeaderNow()
@@ -701,6 +712,24 @@ func fetchAndCache(c *gin.Context, d formats.Deps, repo *domain.Repository,
 // differently: the fallback simply fails and the original answer stands.
 func upstreamMissesName(status int) bool {
 	return status == http.StatusNotFound || status == http.StatusUnauthorized
+}
+
+// upstreamMiss reports an upstream failure during a group fan-out.
+//
+// Straight at the proxy, the upstream's own status is the answer: a client that
+// asked a mirror directly must learn that the mirror refused. As a member of a
+// group, the same refusal means the member could not answer — and a member
+// that could not answer must not decide what the group serves (#847): a group
+// of two mirrors, one of which wants a credential, has to serve what the other
+// one holds. The answer becomes a miss so the group asks the next member, and
+// the status is kept on the context so the group can report what broke when
+// no member can serve.
+func upstreamMiss(c *gin.Context, status int) bool {
+	if !c.GetBool(formats.GroupMemberKey) {
+		return false
+	}
+	c.Set(formats.UpstreamFailureKey, status)
+	return true
 }
 
 // UpstreamMissesName reports whether an upstream status means "I do not host
