@@ -8,6 +8,53 @@ when the release is cut; this file collects them.
 The full release notes — including the Docker image matrix and the
 essentials bundle — are on the [releases page](https://github.com/nexspence/nexspence/releases).
 
+## v2.13.9
+
+2026-11-29 — v2.13.9
+
+### 🐛 Bug Fixes
+* 2f84382ad45f1669ec16a9c039c126aba1895b7f fix(group): a member whose upstream failed must not decide what the group serves (#848)
+* 3c704914c16b481c970aa247e6938bb710a95133 fix(release): announce the release after it is published, not after the tag (#844)
+
+**`fix(group)`: a member whose upstream failed must not decide what the group serves.** A group asked its members in order and took the first answer that was not a `404`, so a mirror that refused the request (`401`) or did not implement it (`501`) decided the group's answer and the member that actually held the artifact was never asked. Such a member is a miss now: the group asks the next member, and a group in which no member can serve answers `502` naming the member and the upstream's status instead of a `404` that claims the artifact does not exist. A member's own refusal — a pull gate, a policy — is still relayed, and a member that does not answer within 15 seconds is given up on, so a hanging mirror cannot hold the group.
+
+### 🐳 Docker
+
+| | |
+|---|---|
+| **Image** | `ghcr.io/nexspence/nexspence:v2.13.9` |
+| **Platforms** | linux/amd64, linux/arm64 |
+
+```bash
+docker pull ghcr.io/nexspence/nexspence:v2.13.9
+```
+
+#### Quick start
+
+Download **`nexspence-run-essentials-2.13.9.zip`** below (config +
+image-pinned compose + Helm chart + monitoring + Keycloak realm + seed scripts),
+extract it, rename `config.yaml.example` → `config.yaml`, and set the admin
+password and JWT secret. (The full source is the **Source code** archive / `git clone`.)
+
+| Mode | Command |
+|------|---------|
+| Single-node | `docker compose up -d` |
+| Single-node + Monitoring | `docker compose --profile monitoring up -d` |
+| Single-node + Keycloak SSO | `OIDC_ENABLED=true docker compose --profile keycloak up -d` |
+| HA (2 nodes + nginx) | `docker compose -f docker-compose.ha.yml up -d` |
+| HA + Keycloak SSO | `OIDC_ENABLED=true docker compose -f docker-compose.ha.yml --profile keycloak up -d` |
+
+**Web UI:** single-node → `http://localhost:8081` · HA → `http://localhost:8080`
+
+Native install (deb/rpm/macOS/Windows): see the
+[documentation](https://nexspence.com/docs/).
+
+
+
+
+---
+
+
 ## v2.13.8
 
 2026-11-27 — v2.13.8
