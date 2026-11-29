@@ -198,6 +198,15 @@ different:
   `mvn versions:display-dependency-updates` from missing versions that live
   upstream.
 
+A member that cannot answer does not decide what the group serves. A mirror that
+refuses the request (`401`), does not implement it (`501`) or fails outright is
+skipped, and the group asks the next member — so a group of one broken mirror
+and one healthy one still resolves. When no member can serve the path, the
+group answers `502` naming the member and the upstream's status, which is a
+different fact from "the artifact does not exist". A member that does not answer
+at all is given up on after 15 seconds, so a hanging mirror cannot hold the
+whole group.
+
 ## 6. Anonymous access
 
 A proxy or group repository with `"allowAnonymous": true` can be read without
@@ -214,6 +223,7 @@ authenticated. Read access is then granted per role — see
 | `403 Forbidden` on publish | The user authenticated but lacks the write privilege on that repository | The role needs a privilege that allows `write` — see [RBAC and content selectors](../security-rbac.md); a bare `nx-deployer` role carries no privilege until you attach one |
 | `405 Method Not Allowed` on push | You are pushing into a **proxy** repository | Proxy repositories are read-only by design — push to the hosted one |
 | `404` for a dependency that exists upstream | The proxy is offline or the remote URL is wrong | Check `proxyConfig.remote_url`; the trailing `/maven2` matters |
+| `502` from a group, naming a member | That member's mirror refused or failed the request, and no other member could serve the path | Fix the mirror named in the message; the group does not serve a failure as if the artifact were missing |
 | Checksum mismatch in the client | A stale `.sha1` was uploaded by an external tool | Checksums are server-computed; delete the sidecar files |
 | `maven-metadata.xml` looks stale | A snapshot was published after the metadata was generated | The metadata is refreshed on publish; re-run the deploy |
 | `403` on `/service/rest/v1/...` but the UI works | The API authenticates by `Authorization` header, the UI by cookie | Send `-u user:password` or `Authorization: Bearer <token>` |
