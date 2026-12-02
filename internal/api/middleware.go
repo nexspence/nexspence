@@ -115,22 +115,41 @@ const DefaultCSP = "default-src 'self'; " +
 	"form-action 'self'; " +
 	"frame-ancestors 'none'"
 
-// cspExemptPrefixes are the paths that serve user-uploaded content rather than
-// the UI. Raw repositories are used to host documentation sites, which carry
-// their own scripts and styles; applying the UI policy to them would break a
-// shipped feature. They are not covered by this header — the isolation there
-// comes from hosting such sites on their own repository, not from CSP.
-var cspExemptPrefixes = []string{"/repository/", "/v2/"}
+// sandboxCSP is the policy served with paths that serve user-uploaded content
+// rather than the UI. Raw repositories are used to host documentation sites,
+// which carry their own scripts and styles — so the UI policy (script-src
+// 'self') would break a shipped feature. Leaving these paths without any
+// policy would be worse: they share the UI's origin, so a page served there
+// with a script, a form, or a top-level redirect could reach the JWT in
+// localStorage. The sandbox policy keeps such sites rendering — inert, with an
+// opaque origin and no access to the host page's storage or cookies — while
+// making script-driven token theft structurally impossible. allow-downloads is
+// needed for artifact downloads; allow-modals keeps alert/confirm/prompt
+// usable in rendered documents. ("/v2/" is OCI registry API traffic, which
+// carries no UI at all, but it serves blobs and manifests from user repos and
+// belongs to the same isolation boundary.)
+const sandboxCSP = "sandbox allow-downloads allow-modals"
+
+// sandboxPrefixes are the paths that serve user-uploaded content rather than
+// the UI.
+var sandboxPrefixes = []string{"/repository/", "/v2/"}
 
 // securityHeaders sets baseline hardening response headers, including the
-// Content-Security-Policy for UI and API responses. An empty policy omits the
-// CSP header entirely.
+// Content-Security-Policy for UI and API responses. Path prefixes in
+// sandboxPrefixes always carry the sandbox policy (the UI policy does not
+// apply to them — it would break docs-site hosting); an empty UI policy omits
+// the UI policy entirely.
 func securityHeaders(policy string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.Header("X-Content-Type-Options", "nosniff")
 		c.Header("X-Frame-Options", "DENY")
 		c.Header("Referrer-Policy", "no-referrer")
-		if policy != "" && !hasAnyPrefix(c.Request.URL.Path, cspExemptPrefixes) {
+		if hasAnyPrefix(c.Request.URL.Path, sandboxPrefixes) {
+			c.Header("Content-Security-Policy", sandboxCSP)
+			c.Next()
+			return
+		}
+		if policy != "" {
 			c.Header("Content-Security-Policy", policy)
 		}
 		c.Next()

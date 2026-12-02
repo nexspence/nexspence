@@ -50,14 +50,27 @@ func TestCSP_ServedOnTheUI(t *testing.T) {
 
 // Artifact paths serve content users uploaded — including raw repositories used
 // to host documentation sites, which legitimately carry their own scripts and
-// styles. Applying the UI policy there would break a shipped feature.
-func TestCSP_NotAppliedToArtifactPaths(t *testing.T) {
+// styles. They are NOT exempt from CSP either: a page served there shares the
+// UI's origin and could reach the JWT in localStorage. Instead it carries the
+// sandbox policy, which makes the page an opaque origin — rendered, but inert.
+func TestCSP_ArtifactPathsCarrySandboxPolicy(t *testing.T) {
 	for _, path := range []string{
 		"/repository/raw-docs/index.html",
 		"/v2/myimage/manifests/latest",
 	} {
-		assert.Empty(t, headerFor(t, DefaultCSP, path), "path %s", path)
+		got := headerFor(t, DefaultCSP, path)
+		assert.Contains(t, got, "sandbox", "path %s", path)
+		assert.NotContains(t, got, "default-src", "path %s", path)
 	}
+}
+
+// The sandbox is the structural isolation boundary, not part of the
+// configurable UI policy: an operator who sets CSP "off" for the UI still
+// gets it on artifact paths.
+func TestCSP_ArtifactPathsCarrySandboxPolicy_EvenWhenUIPolicyOff(t *testing.T) {
+	got := headerFor(t, "", "/repository/raw-docs/index.html")
+	assert.Contains(t, got, "sandbox")
+	assert.NotContains(t, got, "default-src")
 }
 
 // An operator hosting the UI behind something with its own policy, or needing a

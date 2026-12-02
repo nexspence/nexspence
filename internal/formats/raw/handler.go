@@ -71,6 +71,16 @@ func (h *Handler) ServeHTTP(c *gin.Context) {
 		}
 		defer func() { _ = rc.Close() }()
 		applyChecksumHeaders(c, asset)
+		// Text-like HTML/SVG assets must download rather than render
+		// same-origin: served as-is they would run scripts and forms from an
+		// untrusted upload in the UI's origin (the CSP on /repository/ blocks
+		// this structurally; Content-Disposition is the second, per-asset
+		// layer). Safe asset types keep existing behavior.
+		ct, _, _ := mime.ParseMediaType(asset.ContentType)
+		switch ct {
+		case "text/html", "application/xhtml+xml", "image/svg+xml":
+			c.Header("Content-Disposition", `attachment; filename="`+dispositionFilename(filePath)+`"`)
+		}
 		if c.Request.Method == http.MethodHead {
 			c.Header("Content-Type", asset.ContentType)
 			c.Header("Content-Length", fmt.Sprintf("%d", asset.SizeBytes))
@@ -176,4 +186,31 @@ func applyChecksumHeaders(c *gin.Context, a *domain.Asset) {
 
 func normPath(p string) string {
 	return path.Clean("/" + strings.TrimPrefix(p, "/"))
+}
+
+// dispositionFilename derives a safe filename for the Content-Disposition
+// header from the stored path. Anything that could break out of the header
+// value (quotes, backslashes, control characters) is replaced.
+func dispositionFilename(filePath string) string {
+	name := path.Base(filePath)
+	if name == "." || name == "/" || name == "" {
+		name = "download"
+	}
+	var b strings.Builder
+	b.Grow(len(name))
+	for _, r := range name {
+		switch {
+		case r < 0x20 || r == 0x7f:
+			b.WriteByte('_')
+		case r == '"' || r == '\\':
+			b.WriteByte('_')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	out := b.String()
+	if out == "" {
+		out = "download"
+	}
+	return out
 }
