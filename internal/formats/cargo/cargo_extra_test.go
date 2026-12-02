@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -300,4 +301,38 @@ func TestCargo_IndexEntry_WithChecksums(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(strings.Split(w.Body.String(), "\n")[0]), &entry))
 	assert.Equal(t, "hashbrown", entry["name"])
 	assert.NotEmpty(t, entry["cksum"])
+}
+
+// readTracker counts how many bytes are actually consumed from the body.
+type readTracker struct {
+	src io.Reader
+	n   int
+}
+
+func (t *readTracker) Read(p []byte) (int, error) {
+	n, err := t.src.Read(p)
+	t.n += n
+	return n, err
+}
+
+// A publish whose declared metadata length overstates anything reasonable must be
+// refused before the metadata buffer is allocated — the /repository/ route is
+// exempt from the global body limit, so the handler self-caps.
+func TestCargo_Publish_OversizedMetaLen_Rejected(t *testing.T) {
+	repo := testutil.SimpleRepo("cargo-pub-meta-cap", "cargo")
+	r := setup(repo)
+
+	var buf bytes.Buffer
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(0xFFFFFFFF))
+	tracker := &readTracker{src: bytes.NewReader(buf.Bytes())}
+
+	req := httptest.NewRequest(http.MethodPut,
+		"/repository/cargo-pub-meta-cap/api/v1/crates/new", tracker)
+	req.ContentLength = int64(4)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	assert.Equal(t, http.StatusRequestEntityTooLarge, w.Code)
+	// Only the 4-byte length prefix may be consumed — never a claimed 4 GiB.
+	assert.LessOrEqual(t, tracker.n, 4)
 }
