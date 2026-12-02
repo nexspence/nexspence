@@ -261,6 +261,13 @@ func (h *Handler) handleSearch(c *gin.Context, repoName string) {
 	})
 }
 
+// maxPublishMetaBytes caps the declared metadata length before any allocation.
+// The publish route sits under /repository/, which the global bodyLimit middleware
+// explicitly exempts (large legitimate artifact uploads), so each format handler
+// must cap declared lengths itself. Real metadata is a few KB of JSON; anything
+// near the uint32 ceiling would reserve ~4 GiB from 4 wire bytes.
+const maxPublishMetaBytes = 1<<20 + 413
+
 func (h *Handler) handlePublish(c *gin.Context, repoName string) {
 	// Cargo publish wire format:
 	// 4 bytes LE = length of JSON metadata
@@ -270,6 +277,10 @@ func (h *Handler) handlePublish(c *gin.Context, repoName string) {
 	var metaLen uint32
 	if err := readU32LE(c.Request.Body, &metaLen); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid publish format"})
+		return
+	}
+	if metaLen > maxPublishMetaBytes {
+		c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "metadata too large"})
 		return
 	}
 	metaBytes := make([]byte, metaLen)
