@@ -106,13 +106,17 @@ func drainFilteredPage[T any](
 
 // componentFilter returns the RBAC filter for a page of components, computing
 // the AllowAnonymous map from the repositories actually present in the page.
+// When the request was scoped to a group repository, privileges granted to the
+// group also match (group-read = all member content), and an anonymous group
+// keeps its members visible to anonymous callers.
 // With no RBAC service attached it is the identity.
-func (h *ComponentHandler) componentFilter(c *gin.Context) func([]domain.Component) []domain.Component {
+func (h *ComponentHandler) componentFilter(c *gin.Context, groupRepo *domain.Repository) func([]domain.Component) []domain.Component {
 	if h.rbacSvc == nil {
 		return func(items []domain.Component) []domain.Component { return items }
 	}
 	userID, _ := c.Get("userID")
 	roles, _ := c.Get("roles")
+	groupName, groupAllowAnon := groupScope(groupRepo)
 	return func(items []domain.Component) []domain.Component {
 		if len(items) == 0 {
 			return items
@@ -126,18 +130,19 @@ func (h *ComponentHandler) componentFilter(c *gin.Context) func([]domain.Compone
 			repoList = append(repoList, n)
 		}
 		anonMap := h.allowAnonMap(c.Request.Context(), repoList)
-		return h.rbacSvc.FilterComponents(c.Request.Context(),
-			stringVal(userID), stringSliceVal(roles), items, anonMap)
+		return h.rbacSvc.FilterComponentsForGroup(c.Request.Context(),
+			stringVal(userID), stringSliceVal(roles), items, anonMap, groupName, groupAllowAnon)
 	}
 }
 
 // assetFilter is componentFilter's twin for asset pages.
-func (h *ComponentHandler) assetFilter(c *gin.Context) func([]domain.Asset) []domain.Asset {
+func (h *ComponentHandler) assetFilter(c *gin.Context, groupRepo *domain.Repository) func([]domain.Asset) []domain.Asset {
 	if h.rbacSvc == nil {
 		return func(items []domain.Asset) []domain.Asset { return items }
 	}
 	userID, _ := c.Get("userID")
 	roles, _ := c.Get("roles")
+	groupName, groupAllowAnon := groupScope(groupRepo)
 	return func(items []domain.Asset) []domain.Asset {
 		if len(items) == 0 {
 			return items
@@ -151,9 +156,19 @@ func (h *ComponentHandler) assetFilter(c *gin.Context) func([]domain.Asset) []do
 			repoList = append(repoList, n)
 		}
 		anonMap := h.allowAnonMap(c.Request.Context(), repoList)
-		return h.rbacSvc.FilterAssets(c.Request.Context(),
-			stringVal(userID), stringSliceVal(roles), items, anonMap)
+		return h.rbacSvc.FilterAssetsForGroup(c.Request.Context(),
+			stringVal(userID), stringSliceVal(roles), items, anonMap, groupName, groupAllowAnon)
 	}
+}
+
+// groupScope reduces a group repository to the pair of group-scope values
+// the privilege filters take. A non-group (or nil) repository yields "" and
+// false: the filter then matches members only, exactly as it always has.
+func groupScope(repo *domain.Repository) (string, bool) {
+	if repo == nil || repo.Type != domain.TypeGroup {
+		return "", false
+	}
+	return repo.Name, repo.AllowAnonymous
 }
 
 // List handles GET /service/rest/v1/components?repository=X
@@ -186,7 +201,7 @@ func (h *ComponentHandler) List(c *gin.Context) {
 		}
 	}
 
-	names, err := expandGroupMemberRepoNames(c.Request.Context(), h.repos, repoName)
+	names, groupRepo, err := expandGroupMemberRepoNames(c.Request.Context(), h.repos, repoName)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -207,7 +222,7 @@ func (h *ComponentHandler) List(c *gin.Context) {
 			}
 			return page.Items, page.ContinuationToken, nil
 		},
-		h.componentFilter(c),
+		h.componentFilter(c, groupRepo),
 		func(comp domain.Component) string { return comp.ID })
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -354,12 +369,14 @@ func (h *ComponentHandler) Search(c *gin.Context) {
 		}
 	}
 
+	var groupRepo *domain.Repository
 	if p.Repository != "" {
-		names, err := expandGroupMemberRepoNames(c.Request.Context(), h.repos, p.Repository)
+		names, repo, err := expandGroupMemberRepoNames(c.Request.Context(), h.repos, p.Repository)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
+		groupRepo = repo
 		if len(names) == 0 {
 			c.JSON(http.StatusOK, gin.H{
 				"items":             []domain.Component{},
@@ -381,7 +398,7 @@ func (h *ComponentHandler) Search(c *gin.Context) {
 			}
 			return page.Items, page.ContinuationToken, nil
 		},
-		h.componentFilter(c),
+		h.componentFilter(c, groupRepo),
 		func(comp domain.Component) string { return comp.ID })
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -417,12 +434,14 @@ func (h *ComponentHandler) SearchAssets(c *gin.Context) {
 		}
 	}
 
+	var groupRepo *domain.Repository
 	if p.Repository != "" {
-		names, err := expandGroupMemberRepoNames(c.Request.Context(), h.repos, p.Repository)
+		names, repo, err := expandGroupMemberRepoNames(c.Request.Context(), h.repos, p.Repository)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
+		groupRepo = repo
 		if len(names) == 0 {
 			c.JSON(http.StatusOK, gin.H{
 				"items":             []domain.Asset{},
@@ -444,7 +463,7 @@ func (h *ComponentHandler) SearchAssets(c *gin.Context) {
 			}
 			return page.Items, page.ContinuationToken, nil
 		},
-		h.assetFilter(c),
+		h.assetFilter(c, groupRepo),
 		func(a domain.Asset) string { return a.ID })
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -477,12 +496,14 @@ func (h *ComponentHandler) SearchAssetsDownload(c *gin.Context) {
 		}
 	}
 
+	var groupRepo *domain.Repository
 	if p.Repository != "" {
-		names, err := expandGroupMemberRepoNames(c.Request.Context(), h.repos, p.Repository)
+		names, repo, err := expandGroupMemberRepoNames(c.Request.Context(), h.repos, p.Repository)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
+		groupRepo = repo
 		if len(names) == 0 {
 			c.JSON(http.StatusNotFound, gin.H{"error": "no assets matched the search"})
 			return
@@ -513,8 +534,9 @@ func (h *ComponentHandler) SearchAssetsDownload(c *gin.Context) {
 		anonMap := h.allowAnonMap(c.Request.Context(), repoList)
 		userID, _ := c.Get("userID")
 		roles, _ := c.Get("roles")
-		items = h.rbacSvc.FilterAssets(c.Request.Context(),
-			stringVal(userID), stringSliceVal(roles), items, anonMap)
+		groupName, groupAllowAnon := groupScope(groupRepo)
+		items = h.rbacSvc.FilterAssetsForGroup(c.Request.Context(),
+			stringVal(userID), stringSliceVal(roles), items, anonMap, groupName, groupAllowAnon)
 	}
 
 	switch len(items) {

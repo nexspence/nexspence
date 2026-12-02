@@ -761,3 +761,126 @@ func TestRBAC_AssetSamplePath_StoredShapeUnchanged(t *testing.T) {
 	got := svc.FilterAssets(context.Background(), "user1", nil, items, nil)
 	assert.Len(t, got, 2)
 }
+
+// ── FilterComponentsForGroup / FilterAssetsForGroup ──────────
+
+func TestRBAC_FilterComponentsForGroup_GroupPrivilegeSeesMembers(t *testing.T) {
+	privs := []repository.PrivilegeWithSelector{
+		{Actions: []string{"browse"}, Expression: `repository == "raw-group"`},
+	}
+	svc := newRBACTestSvc(privs)
+
+	// Callers pass items scoped to the group's members — the handler expands the
+	// group to its member names before querying — so the synthetic outsider case
+	// is not reachable and is not asserted here.
+	items := []domain.Component{
+		{Repository: "mem-a", Name: "from-a"},
+		{Repository: "mem-b", Name: "from-b"},
+	}
+
+	got := svc.FilterComponentsForGroup(context.Background(), "user1", nil, items, nil, "raw-group", false)
+	require.Len(t, got, 2)
+	names := map[string]bool{}
+	for _, c := range got {
+		names[c.Name] = true
+	}
+	assert.True(t, names["from-a"] && names["from-b"])
+}
+
+func TestRBAC_FilterComponentsForGroup_MemberPrivilegeStillFilters(t *testing.T) {
+	privs := []repository.PrivilegeWithSelector{
+		{Actions: []string{"browse"}, Expression: `repository == "mem-a"`},
+	}
+	svc := newRBACTestSvc(privs)
+
+	items := []domain.Component{
+		{Repository: "mem-a", Name: "from-a"},
+		{Repository: "mem-b", Name: "from-b"},
+	}
+
+	got := svc.FilterComponentsForGroup(context.Background(), "user1", nil, items, nil, "raw-group", false)
+	require.Len(t, got, 1)
+	assert.Equal(t, "mem-a", got[0].Repository)
+}
+
+func TestRBAC_FilterComponentsForGroup_AnonymousWhenGroupAllows(t *testing.T) {
+	svc := newRBACTestSvc(nil)
+
+	items := []domain.Component{
+		{Repository: "mem-a", Name: "from-a"},
+		{Repository: "mem-b", Name: "from-b"},
+	}
+
+	// Group anonymous-readable, members not: the group grant governs.
+	got := svc.FilterComponentsForGroup(context.Background(), "", nil, items, nil, "raw-group", true)
+	require.Len(t, got, 2)
+
+	// Group NOT anonymous-readable, members not either: nothing shows.
+	got = svc.FilterComponentsForGroup(context.Background(), "", nil, items, nil, "raw-group", false)
+	assert.Empty(t, got)
+}
+
+func TestRBAC_FilterComponentsForGroup_AnonymousDisabledGlobally(t *testing.T) {
+	privs := []repository.PrivilegeWithSelector{
+		{Actions: []string{"browse"}, Expression: `repository == "raw-group"`},
+	}
+	svc := newRBACTestSvcAnon(false, privs)
+
+	items := []domain.Component{{Repository: "mem-a", Name: "from-a"}}
+
+	got := svc.FilterComponentsForGroup(context.Background(), "", nil, items, nil, "raw-group", true)
+	assert.Empty(t, got, "anonymous must stay blocked when the instance switch is off")
+}
+
+func TestRBAC_FilterComponentsForGroup_PathPrivilegeMatchesGroup(t *testing.T) {
+	privs := []repository.PrivilegeWithSelector{
+		{Actions: []string{"browse"}, Expression: `repository == "raw-group" && path.startsWith("/allowed/")`},
+	}
+	svc := newRBACTestSvc(privs)
+
+	items := []domain.Component{
+		{Repository: "mem-a", Name: "allowed/app"},
+		{Repository: "mem-a", Name: "denied/secret"},
+	}
+
+	got := svc.FilterComponentsForGroup(context.Background(), "user1", nil, items, nil, "raw-group", false)
+	require.Len(t, got, 1)
+	assert.Equal(t, "allowed/app", got[0].Name)
+}
+
+func TestRBAC_FilterAssetsForGroup_GroupPrivilegeSeesMembers(t *testing.T) {
+	privs := []repository.PrivilegeWithSelector{
+		{Actions: []string{"browse"}, Expression: `repository == "raw-group"`},
+	}
+	svc := newRBACTestSvc(privs)
+
+	// Callers pass items scoped to the group's members (the handler expands the
+	// group to its member names before querying), so only member items are tested.
+	items := []domain.Asset{
+		{Repository: "mem-a", Path: "/a.jar"},
+		{Repository: "mem-b", Path: "/b.jar"},
+	}
+
+	got := svc.FilterAssetsForGroup(context.Background(), "user1", nil, items, nil, "raw-group", false)
+	require.Len(t, got, 2)
+	repos := map[string]bool{}
+	for _, a := range got {
+		repos[a.Repository] = true
+	}
+	assert.True(t, repos["mem-a"] && repos["mem-b"])
+}
+
+func TestRBAC_FilterAssetsForGroup_AnonymousWhenGroupAllows(t *testing.T) {
+	svc := newRBACTestSvc(nil)
+
+	items := []domain.Asset{
+		{Repository: "mem-a", Path: "/a.jar"},
+		{Repository: "mem-b", Path: "/b.jar"},
+	}
+
+	got := svc.FilterAssetsForGroup(context.Background(), "", nil, items, nil, "raw-group", true)
+	require.Len(t, got, 2)
+
+	got = svc.FilterAssetsForGroup(context.Background(), "", nil, items, nil, "raw-group", false)
+	assert.Empty(t, got)
+}

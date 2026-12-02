@@ -833,3 +833,121 @@ func TestComponentHandler_List_RBAC_ScanBounded(t *testing.T) {
 	require.NotNil(t, got.ContinuationToken)
 	assert.Equal(t, "20", *got.ContinuationToken)
 }
+
+// ── Group scope × RBAC (Membership of a group grant) ─────────
+
+// mountComponentsAnonAs wires the handler with an RBAC service and authenticates
+// as an anonymous caller (no userID, no roles) — the shape the public
+// anonymous-read path serves. Members are visible only through an anonymous
+// group or an explicit anonymous-allowed member.
+func mountComponentsAnonAs(t *testing.T, rbacRepo repository.RBACRepo) (*gin.Engine, *testutil.ComponentRepo, *testutil.AssetRepo, *testutil.RepoRepo) {
+	t.Helper()
+	comps := testutil.NewComponentRepo()
+	assets := testutil.NewAssetRepo()
+	repos := testutil.NewRepoRepo()
+	rbacSvc := service.NewRBACService(rbacRepo, repos, zap.NewNop().Sugar(), true)
+	h := handlers.NewComponentHandler(comps, assets, repos, "http://localhost").WithRBAC(rbacSvc)
+
+	r := gin.New()
+	r.GET("/service/rest/v1/components", h.List)
+	r.GET("/service/rest/v1/search", h.Search)
+	r.GET("/service/rest/v1/search/assets", h.SearchAssets)
+	return r, comps, assets, repos
+}
+
+func TestComponentHandler_List_GroupRBAC_GroupGrantSeesMembers(t *testing.T) {
+	r, comps, _, repos := mountComponentsAs(t, grantRBACRepo{repo: "raw-group"}, "user1")
+	seedRepo(t, repos, &domain.Repository{ID: "m1", Name: "mem-a", Format: domain.FormatRaw, Type: domain.TypeHosted})
+	seedRepo(t, repos, &domain.Repository{ID: "m2", Name: "mem-b", Format: domain.FormatRaw, Type: domain.TypeHosted})
+	seedRepo(t, repos, &domain.Repository{
+		ID: "g1", Name: "raw-group", Format: domain.FormatRaw, Type: domain.TypeGroup,
+		FormatConfig: map[string]any{"member_names": []string{"mem-a", "mem-b"}},
+	})
+	require.NoError(t, comps.Create(testContext(), &domain.Component{Name: "from-a", Repository: "mem-a"}))
+	require.NoError(t, comps.Create(testContext(), &domain.Component{Name: "from-b", Repository: "mem-b"}))
+
+	rec := do(t, r, http.MethodGet, "/service/rest/v1/components?repository=raw-group", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var got componentsResp
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	require.Len(t, got.Items, 2, "a group grant must show both members' components")
+	repoSet := map[string]bool{}
+	for _, c := range got.Items {
+		repoSet[c.Repository] = true
+	}
+	assert.True(t, repoSet["mem-a"] && repoSet["mem-b"])
+}
+
+func TestComponentHandler_List_GroupRBAC_MemberGrantShowsOwningMemberOnly(t *testing.T) {
+	r, comps, _, repos := mountComponentsAs(t, grantRBACRepo{repo: "mem-a"}, "user1")
+	seedRepo(t, repos, &domain.Repository{ID: "m1", Name: "mem-a", Format: domain.FormatRaw, Type: domain.TypeHosted})
+	seedRepo(t, repos, &domain.Repository{ID: "m2", Name: "mem-b", Format: domain.FormatRaw, Type: domain.TypeHosted})
+	seedRepo(t, repos, &domain.Repository{
+		ID: "g1", Name: "raw-group", Format: domain.FormatRaw, Type: domain.TypeGroup,
+		FormatConfig: map[string]any{"member_names": []string{"mem-a", "mem-b"}},
+	})
+	require.NoError(t, comps.Create(testContext(), &domain.Component{Name: "from-a", Repository: "mem-a"}))
+	require.NoError(t, comps.Create(testContext(), &domain.Component{Name: "from-b", Repository: "mem-b"}))
+
+	rec := do(t, r, http.MethodGet, "/service/rest/v1/components?repository=raw-group", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var got componentsResp
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	require.Len(t, got.Items, 1)
+	assert.Equal(t, "mem-a", got.Items[0].Repository)
+}
+
+func TestComponentHandler_List_GroupRBAC_AnonymousGroupShowsMembers(t *testing.T) {
+	r, comps, _, repos := mountComponentsAnonAs(t, emptyRBACRepo{})
+	seedRepo(t, repos, &domain.Repository{ID: "m1", Name: "mem-a", Format: domain.FormatRaw, Type: domain.TypeHosted})
+	seedRepo(t, repos, &domain.Repository{ID: "m2", Name: "mem-b", Format: domain.FormatRaw, Type: domain.TypeHosted})
+	seedRepo(t, repos, &domain.Repository{
+		ID: "g1", Name: "raw-group", Format: domain.FormatRaw, Type: domain.TypeGroup,
+		AllowAnonymous: true,
+		FormatConfig:   map[string]any{"member_names": []string{"mem-a", "mem-b"}},
+	})
+	require.NoError(t, comps.Create(testContext(), &domain.Component{Name: "from-a", Repository: "mem-a"}))
+	require.NoError(t, comps.Create(testContext(), &domain.Component{Name: "from-b", Repository: "mem-b"}))
+
+	rec := do(t, r, http.MethodGet, "/service/rest/v1/components?repository=raw-group", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var got componentsResp
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	require.Len(t, got.Items, 2, "anonymous callers see member content when the group allows anonymous")
+}
+
+func TestComponentHandler_Search_GroupRBAC_GroupGrantSeesMembers(t *testing.T) {
+	r, comps, _, repos := mountComponentsAs(t, grantRBACRepo{repo: "raw-group"}, "user1")
+	seedRepo(t, repos, &domain.Repository{ID: "m1", Name: "mem-a", Format: domain.FormatRaw, Type: domain.TypeHosted})
+	seedRepo(t, repos, &domain.Repository{ID: "m2", Name: "mem-b", Format: domain.FormatRaw, Type: domain.TypeHosted})
+	seedRepo(t, repos, &domain.Repository{
+		ID: "g1", Name: "raw-group", Format: domain.FormatRaw, Type: domain.TypeGroup,
+		FormatConfig: map[string]any{"member_names": []string{"mem-a", "mem-b"}},
+	})
+	require.NoError(t, comps.Create(testContext(), &domain.Component{Name: "from-a", Repository: "mem-a"}))
+	require.NoError(t, comps.Create(testContext(), &domain.Component{Name: "from-b", Repository: "mem-b"}))
+
+	rec := do(t, r, http.MethodGet, "/service/rest/v1/search?repository=raw-group", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var got componentsResp
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	require.Len(t, got.Items, 2)
+}
+
+func TestComponentHandler_SearchAssets_GroupRBAC_GroupGrantSeesMembers(t *testing.T) {
+	r, _, assets, repos := mountComponentsAs(t, grantRBACRepo{repo: "raw-group"}, "user1")
+	seedRepo(t, repos, &domain.Repository{ID: "m1", Name: "mem-a", Format: domain.FormatRaw, Type: domain.TypeHosted})
+	seedRepo(t, repos, &domain.Repository{ID: "m2", Name: "mem-b", Format: domain.FormatRaw, Type: domain.TypeHosted})
+	seedRepo(t, repos, &domain.Repository{
+		ID: "g1", Name: "raw-group", Format: domain.FormatRaw, Type: domain.TypeGroup,
+		FormatConfig: map[string]any{"member_names": []string{"mem-a", "mem-b"}},
+	})
+	require.NoError(t, assets.Create(testContext(), &domain.Asset{Repository: "mem-a", Path: "/a.bin"}))
+	require.NoError(t, assets.Create(testContext(), &domain.Asset{Repository: "mem-b", Path: "/b.bin"}))
+
+	rec := do(t, r, http.MethodGet, "/service/rest/v1/search/assets?repository=raw-group", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var got assetsResp
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	require.Len(t, got.Items, 2)
+}

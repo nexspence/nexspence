@@ -386,6 +386,56 @@ When a request is made for an artifact:
 
 ---
 
+## Group Repositories and RBAC
+
+A group repository aggregates hosted/proxy members under one URL. RBAC is
+evaluated against the group, but the member that finally serves the request is
+checked too, so a grant made against the group never unlocks content the
+caller does not own in the member.
+
+### Reading through a group (deliberate, Nexus-3-compatible)
+
+**Group-read = all member content readable.** A caller who may read the group
+may read every artifact any member of the group serves, including content
+the caller could not reach through the member directly. That is the documented
+Nexus-3 group semantics and is deliberate, not a bug. The path selector still
+applies: it is evaluated against the group's path, and a member refuses a path
+the group's routing rule refuses.
+
+This also covers anonymous callers when the group allows anonymous access:
+the instance-wide `auth.anonymous_enabled` switch and the group's
+`allow_anonymous` flag agree, and member downloads are then served without a
+session — the members themselves are never individually anonymous-checked
+because the group is the unit of access. Anonymous writes stay rejected
+regardless of either switch.
+
+### Writing through a group (member-gated)
+
+**Group-write requires member-write.** When a write/upload is forwarded to the
+writable member (the configured `writable_member`, or the first hosted member
+in group order), the caller is checked against the **target member repository**
+— `CanAccessRepo(ctx, …, targetMember, path, "write")` — and a failed check
+answers `403` before anything is forwarded. A privilege granted to the group
+alone does not authorise uploads into the member. Grant member-write
+privileges (or admin) to anyone who must publish through the group.
+
+This is a deliberate difference from Nexus, which does not allow group
+deploys at all: a group that cannot write simply refuses the forward, the
+same way the group's "no hosted member" case answers `405`.
+
+### Searching through a group
+
+Component and asset searches scoped with `?repository=<group>` return the
+union of the members' items, and privileges granted to the group match those
+items exactly as group-read does — a caller with read on the group sees the
+members' results, not just the members they could reach directly. The same
+group scope applies to anonymous callers when the group allows anonymous access.
+
+Delete through a group is not a write path: the group answers `405` rather
+than fanning out, and deletes go through the member repositories directly.
+
+---
+
 ## Credentials for package managers
 
 Use a Nexspence API token for automated package-manager and CI/CD traffic. Tokens work as a Bearer credential or as the password in HTTP Basic authentication, can be scoped and expired independently, and can be revoked without changing the user's password. Basic username/password authentication remains supported for clients that require it.
