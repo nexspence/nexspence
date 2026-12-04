@@ -269,6 +269,31 @@ func (s *RBACService) FilterComponents(
 	items []domain.Component,
 	allowAnonByRepo map[string]bool,
 ) []domain.Component {
+	return s.filterComponents(ctx, userID, roles, items, allowAnonByRepo, "", false)
+}
+
+// FilterComponentsForGroup is FilterComponents with group scope: a privilege
+// granted to groupName also matches components from any member of the group,
+// and a group whose AllowAnonymous flag is set keeps its items visible to
+// anonymous callers (group semantics — the read path serves member content
+// under the group, so the listing must agree with the downloads).
+func (s *RBACService) FilterComponentsForGroup(
+	ctx context.Context,
+	userID string, roles []string,
+	items []domain.Component,
+	allowAnonByRepo map[string]bool,
+	groupName string, groupAllowAnon bool,
+) []domain.Component {
+	return s.filterComponents(ctx, userID, roles, items, allowAnonByRepo, groupName, groupAllowAnon)
+}
+
+func (s *RBACService) filterComponents(
+	ctx context.Context,
+	userID string, roles []string,
+	items []domain.Component,
+	allowAnonByRepo map[string]bool,
+	groupName string, groupAllowAnon bool,
+) []domain.Component {
 	if isAdmin(roles) {
 		return items
 	}
@@ -280,16 +305,22 @@ func (s *RBACService) FilterComponents(
 			s.log.Warnw("failed to load privileges for component filter", "userID", userID, "err", err)
 		}
 	}
+	groupAnonOK := groupName != "" && s.anonymousAllowed(groupAllowAnon)
 	result := make([]domain.Component, 0, len(items))
 	for _, comp := range items {
-		if s.anonymousAllowed(allowAnonByRepo[comp.Repository]) {
+		if s.anonymousAllowed(allowAnonByRepo[comp.Repository]) || groupAnonOK {
 			result = append(result, comp)
 			continue
 		}
 		if userID == "" {
 			continue
 		}
-		if matchPrivileges(privs, comp.Repository, "/"+comp.Name+"/", "browse") {
+		sample := "/" + comp.Name + "/"
+		if matchPrivileges(privs, comp.Repository, sample, "browse") {
+			result = append(result, comp)
+			continue
+		}
+		if groupName != "" && matchPrivileges(privs, groupName, sample, "browse") {
 			result = append(result, comp)
 		}
 	}
@@ -306,6 +337,31 @@ func (s *RBACService) FilterAssets(
 	items []domain.Asset,
 	allowAnonByRepo map[string]bool,
 ) []domain.Asset {
+	return s.filterAssets(ctx, userID, roles, items, allowAnonByRepo, "", false)
+}
+
+// FilterAssetsForGroup is FilterAssets with group scope: a privilege granted
+// to groupName also matches assets from any member of the group, and a group
+// whose AllowAnonymous flag is set keeps its assets visible to anonymous
+// callers (group semantics — the read path serves member content under the
+// group, so the listing must agree with the downloads).
+func (s *RBACService) FilterAssetsForGroup(
+	ctx context.Context,
+	userID string, roles []string,
+	items []domain.Asset,
+	allowAnonByRepo map[string]bool,
+	groupName string, groupAllowAnon bool,
+) []domain.Asset {
+	return s.filterAssets(ctx, userID, roles, items, allowAnonByRepo, groupName, groupAllowAnon)
+}
+
+func (s *RBACService) filterAssets(
+	ctx context.Context,
+	userID string, roles []string,
+	items []domain.Asset,
+	allowAnonByRepo map[string]bool,
+	groupName string, groupAllowAnon bool,
+) []domain.Asset {
 	if isAdmin(roles) {
 		return items
 	}
@@ -317,16 +373,22 @@ func (s *RBACService) FilterAssets(
 			s.log.Warnw("failed to load privileges for asset filter", "userID", userID, "err", err)
 		}
 	}
+	groupAnonOK := groupName != "" && s.anonymousAllowed(groupAllowAnon)
 	result := make([]domain.Asset, 0, len(items))
 	for _, a := range items {
-		if s.anonymousAllowed(allowAnonByRepo[a.Repository]) {
+		if s.anonymousAllowed(allowAnonByRepo[a.Repository]) || groupAnonOK {
 			result = append(result, a)
 			continue
 		}
 		if userID == "" {
 			continue
 		}
-		if matchPrivileges(privs, a.Repository, assetSamplePath(a.Path), "browse") {
+		sample := assetSamplePath(a.Path)
+		if matchPrivileges(privs, a.Repository, sample, "browse") {
+			result = append(result, a)
+			continue
+		}
+		if groupName != "" && matchPrivileges(privs, groupName, sample, "browse") {
 			result = append(result, a)
 		}
 	}
