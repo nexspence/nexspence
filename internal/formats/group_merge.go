@@ -1,6 +1,10 @@
 package formats
 
-import "github.com/gin-gonic/gin"
+import (
+	"github.com/gin-gonic/gin"
+
+	"github.com/nexspence-oss/nexspence/internal/domain"
+)
 
 // GroupIndexPart is one member's successful index response, in member order.
 type GroupIndexPart struct {
@@ -121,4 +125,18 @@ type GroupIndexNameClaimer interface {
 	// on source, shows that member publishes the package source names. An
 	// empty answer (a format whose "not found" is an empty 200) claims nothing.
 	GroupIndexClaimsName(source string, body []byte) bool
+}
+
+// GroupIndexSourceVariants allows a proxy member to supply a canonical index
+// in another encoding when the canonical path is absent. Each variant is
+// checked against the group and member routing rules before it is requested.
+type GroupIndexSourceVariants interface {
+	GroupIndexMemberPaths(source string) []string
+	DecodeGroupIndexMember(path string, body []byte) ([]byte, error)
+}
+
+// GroupIndexLocalReader handles group-owned metadata that must not be
+// forwarded to any member (e.g. a group's own signing key).
+type GroupIndexLocalReader interface {
+	ServeGroupIndexLocal(c *gin.Context, repo *domain.Repository, path string) bool
 }

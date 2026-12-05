@@ -51,8 +51,11 @@ func TestApt_GroupIndexSourcePath(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "/dists/focal/InRelease", src)
 
-	_, ok = h.GroupIndexSourcePath("/dists/focal/Release.gpg")
-	assert.False(t, ok, "a detached signature needs a key, so it stays on plain fan-out")
+	src, ok = h.GroupIndexSourcePath("/dists/focal/Release.gpg")
+	require.True(t, ok)
+	assert.Equal(t, "/dists/focal/Release", src, "sign the group's rebuilt Release")
+	_, ok = h.GroupIndexSourcePath("/dists/focal/main/binary-amd64/Packages.xz")
+	assert.False(t, ok, "unsupported encodings are rejected by the local group reader")
 }
 
 func TestApt_MergeGroupIndex_UnionsStanzas(t *testing.T) {
@@ -325,4 +328,26 @@ func TestApt_MergeRelease_DateNotBeforeTheGroupsLastChange(t *testing.T) {
 	body, _, err = h.MergeGroupIndexWithFetch("g", "/dists/focal/Release", releaseParts(), fetch)
 	require.NoError(t, err)
 	assert.Contains(t, string(body), "Date: Wed, 05 Aug 2026 11:00:00 UTC", "the members' newest otherwise")
+}
+
+func TestApt_GroupDetachedSignatureUsesGroupKey(t *testing.T) {
+	groupRepo, ring := signedRepo(t, "g")
+	h := apt.New(formats.Deps{Repos: testutil.NewRepoRepo(groupRepo)})
+	fetch := func(string) ([]byte, error) { return []byte(stanzaCurl), nil }
+
+	release, _, err := h.MergeGroupIndexWithFetch("g", "/dists/focal/Release", releaseParts(), fetch)
+	require.NoError(t, err)
+	sig, ct, err := h.MergeGroupIndexWithFetch("g", "/dists/focal/Release.gpg", releaseParts(), fetch)
+	require.NoError(t, err)
+	assert.Equal(t, "application/pgp-signature", ct)
+	_, err = openpgp.CheckArmoredDetachedSignature(ring, bytes.NewReader(release), bytes.NewReader(sig), nil)
+	require.NoError(t, err)
+}
+
+func TestApt_GroupRejectsCorruptCompressedIndex(t *testing.T) {
+	h := apt.New(formats.Deps{})
+	for _, suffix := range []string{".xz", ".gz"} {
+		_, err := h.DecodeGroupIndexMember("/dists/focal/main/binary-amd64/Packages"+suffix, []byte("corrupt"))
+		require.Error(t, err)
+	}
 }
