@@ -164,6 +164,16 @@ func (h *Handler) serveGet(c *gin.Context) {
 		}
 	}
 
+	if local, ok := h.formatRegistry[string(repoDef.Format)].(formats.GroupIndexLocalReader); ok {
+		if !formats.RuleAllows(rule, filePath) {
+			c.Status(http.StatusNotFound)
+			return
+		}
+		if local.ServeGroupIndexLocal(c, repoDef, filePath) {
+			return
+		}
+	}
+
 	// Index documents are merged across ALL members (member order = priority)
 	// instead of first-non-404: a single member's index would hide the others,
 	// and formats whose "not found" is an empty 200 would shadow every member
@@ -518,6 +528,7 @@ func (h *Handler) collectIndexParts(c *gin.Context, repoDef *domain.Repository, 
 ) ([]formats.GroupIndexPart, []string, *memberFailure) {
 	ctx := c.Request.Context()
 	claimer, _ := h.formatRegistry[string(repoDef.Format)].(formats.GroupIndexNameClaimer)
+	variants, _ := h.formatRegistry[string(repoDef.Format)].(formats.GroupIndexSourceVariants)
 
 	var parts []formats.GroupIndexPart
 	var contributing []string
@@ -543,40 +554,66 @@ func (h *Handler) collectIndexParts(c *gin.Context, repoDef *domain.Repository, 
 			continue
 		}
 
-		call := h.startMember(ctx, c, memberName, source, memberQuery, handler)
-		if !h.awaitAnswer(call) {
-			// A member that did not answer could not be consulted at all: for a
-			// strict merger that is fatal (a listing must never be quietly
-			// short), for the others the member contributes nothing.
-			if strict != nil && strict.GroupIndexMemberFailureIsFatal(source, http.StatusBadGateway) {
-				return nil, nil, &memberFailure{member: memberName, rec: silentMember()}
-			}
-			continue
+		candidates := []string{source}
+		normalize := variants != nil && memberRepo.Type == domain.TypeProxy
+		if normalize {
+			candidates = variants.GroupIndexMemberPaths(source)
 		}
-		<-call.done
+		for _, candidate := range candidates {
+			if !formats.RuleAllows(rule, candidate) ||
+				!formats.ProxyRuleAllows(ctx, h.deps.RoutingRules, memberRepo, http.MethodGet, candidate) {
+				continue
+			}
+			call := h.startMember(ctx, c, memberName, candidate, memberQuery, handler)
+			if !h.awaitAnswer(call) {
+				if strict != nil && strict.GroupIndexMemberFailureIsFatal(source, http.StatusBadGateway) {
+					return nil, nil, &memberFailure{member: memberName, rec: silentMember()}
+				}
+				break
+			}
+			<-call.done
 
-		rec := call.rec
-		code := rec.Code
-		if code == 0 {
-			code = http.StatusOK
-		}
-		// The upstream's own status when the member failed because of it: the
-		// member answered with a miss, but the fact that broke is what the
-		// strict merger judges.
-		status := code
-		if upstreamStatus, ok := upstreamFailureOf(call); ok {
-			status = upstreamStatus
-		}
-		if status < 200 || status > 299 {
-			if strict != nil && strict.GroupIndexMemberFailureIsFatal(source, status) {
-				return nil, nil, &memberFailure{member: memberName, rec: rec}
+			rec := call.rec
+			code := rec.Code
+			if code == 0 {
+				code = http.StatusOK
 			}
-			continue
-		}
-		parts = append(parts, formats.GroupIndexPart{Member: memberName, Body: rec.Body.Bytes()})
-		contributing = append(contributing, memberName)
-		if claimer != nil && memberRepo.Type == domain.TypeHosted && claimer.GroupIndexClaimsName(source, rec.Body.Bytes()) {
-			claimed = true
+			status := code
+			if upstreamStatus, ok := upstreamFailureOf(call); ok {
+				status = upstreamStatus
+			}
+			// Only absence permits trying another encoding. An authorization
+			// failure or a broken upstream must not trigger another request.
+			if status == http.StatusNotFound && normalize {
+				continue
+			}
+			if status < 200 || status > 299 {
+				if strict != nil && strict.GroupIndexMemberFailureIsFatal(source, status) {
+					return nil, nil, &memberFailure{member: memberName, rec: rec}
+				}
+				break
+			}
+			body := rec.Body.Bytes()
+			if normalize {
+				var err error
+				if truncatedMemberResponse(c, rec) {
+					err = fmt.Errorf("truncated index response")
+				} else {
+					body, err = variants.DecodeGroupIndexMember(candidate, body)
+				}
+				if err != nil {
+					failure := httptest.NewRecorder()
+					failure.Code = http.StatusBadGateway
+					failure.Body = bytes.NewBufferString(`{"error":"invalid or truncated member index"}`)
+					return nil, nil, &memberFailure{member: memberName, rec: failure}
+				}
+			}
+			parts = append(parts, formats.GroupIndexPart{Member: memberName, Body: body})
+			contributing = append(contributing, memberName)
+			if claimer != nil && memberRepo.Type == domain.TypeHosted && claimer.GroupIndexClaimsName(source, body) {
+				claimed = true
+			}
+			break
 		}
 	}
 	return parts, contributing, nil

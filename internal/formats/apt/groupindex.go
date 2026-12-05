@@ -9,18 +9,26 @@ package apt
 // document describes that member's indexes, while the group serves the union,
 // so its Architectures line and checksums would describe something the client
 // never downloads — a hash-sum mismatch, or an architecture apt never looks
-// for. Release.gpg keeps plain fan-out: a detached signature can only be made
-// with a key, and the merger has no way to answer "not applicable" (404)
-// distinct from "merge failed", which degrades to a member's raw body.
+// for. Detached signatures and public keys belong to the group itself, never
+// to an individual member whose Release describes different bytes.
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
+	"fmt"
+	"io"
+	"net/http"
 	"path"
 	"regexp"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/gin-gonic/gin"
+	"github.com/xi2/xz"
+
+	"github.com/nexspence-oss/nexspence/internal/domain"
 	"github.com/nexspence-oss/nexspence/internal/formats"
 )
 
@@ -33,8 +41,11 @@ func (h *Handler) GroupIndexSourcePath(p string) (string, bool) {
 		// Release. The plain fan-out reaches members that refuse it.
 		return "", false
 	}
-	if strings.Contains(p, "/Packages") {
+	switch path.Base(p) {
+	case "Packages", "Packages.gz":
 		return strings.TrimSuffix(p, ".gz"), true
+	case "Release.gpg":
+		return strings.TrimSuffix(p, ".gpg"), true
 	}
 	// The members' own Release documents are the source: they are what names
 	// the architectures and components the group has to cover.
@@ -45,6 +56,87 @@ func (h *Handler) GroupIndexSourcePath(p string) (string, bool) {
 	return "", false
 }
 
+// GroupIndexMemberPaths resolves a canonical plain Packages index from a
+// proxy that publishes only a compressed representation (e.g. Ubuntu).
+// The actual variant is requested through the usual proxy cache, not stored
+// under a different path, so direct proxy clients still receive original bytes.
+func (h *Handler) GroupIndexMemberPaths(source string) []string {
+	if path.Base(source) == "Packages" {
+		return []string{source, source + ".xz", source + ".gz"}
+	}
+	return []string{source}
+}
+
+// Bound the expanded index and the XZ dictionary independently. Ubuntu's
+// universe index is substantially larger than a typical package's metadata.
+const (
+	maxGroupPackagesBytes = 256 << 20
+	maxGroupXzDictionary  = 64 << 20
+)
+
+func (h *Handler) DecodeGroupIndexMember(p string, body []byte) ([]byte, error) {
+	switch path.Base(p) {
+	case "Packages":
+		if len(body) > maxGroupPackagesBytes || bytes.IndexByte(body, 0) >= 0 {
+			return nil, fmt.Errorf("invalid or oversized plain Packages index")
+		}
+		return body, nil
+	case "Packages.xz", "Packages.gz":
+		var reader io.Reader
+		if strings.HasSuffix(p, ".xz") {
+			xr, err := xz.NewReader(bytes.NewReader(body), maxGroupXzDictionary)
+			if err != nil {
+				return nil, fmt.Errorf("Packages.xz: %w", err)
+			}
+			reader = xr
+		} else {
+			gr, err := gzip.NewReader(bytes.NewReader(body))
+			if err != nil {
+				return nil, fmt.Errorf("Packages.gz: %w", err)
+			}
+			defer func() { _ = gr.Close() }()
+			reader = gr
+		}
+		plain, err := io.ReadAll(io.LimitReader(reader, maxGroupPackagesBytes+1))
+		if err != nil {
+			return nil, fmt.Errorf("compressed Packages index: %w", err)
+		}
+		if len(plain) > maxGroupPackagesBytes || bytes.IndexByte(plain, 0) >= 0 {
+			return nil, fmt.Errorf("invalid or oversized expanded Packages index")
+		}
+		return plain, nil
+	default:
+		return body, nil
+	}
+}
+
+// ServeGroupIndexLocal keeps group-owned keys and signatures separate from
+// members. Groups publish plain and gzip indexes only; other encodings must
+// be a real miss, never a 200 response containing incorrectly encoded bytes.
+func (h *Handler) ServeGroupIndexLocal(c *gin.Context, repo *domain.Repository, p string) bool {
+	if p == "/public.gpg" {
+		h.servePublicKey(c, repo)
+		return true
+	}
+	if !strings.HasPrefix(p, "/dists/") || !validDist(p) {
+		return false
+	}
+	name := path.Base(p)
+	if strings.HasPrefix(name, "Packages.") && name != "Packages.gz" {
+		c.Status(http.StatusNotFound)
+		return true
+	}
+	if name == "Release.gpg" && !signingConfigured(repo) {
+		c.Status(http.StatusNotFound)
+		return true
+	}
+	return false
+}
+
+// Never fall back to a member's raw document after an APT merge fails: its
+// encoding, checksums or signature may not describe the group.
+func (h *Handler) GroupIndexMergeFailureIsFatal(_ string) bool { return true }
+
 // MergeGroupIndex implements formats.GroupIndexMerger.
 func (h *Handler) MergeGroupIndex(groupName, p string, parts []formats.GroupIndexPart) ([]byte, string, error) {
 	return h.MergeGroupIndexWithFetch(groupName, p, parts, nil)
@@ -54,10 +146,14 @@ func (h *Handler) MergeGroupIndex(groupName, p string, parts []formats.GroupInde
 func (h *Handler) MergeGroupIndexWithFetch(groupName, p string, parts []formats.GroupIndexPart,
 	fetch formats.GroupIndexFetcher,
 ) ([]byte, string, error) {
-	if base := path.Base(p); base == "Release" || base == "InRelease" {
-		return h.mergeRelease(groupName, p, base == "InRelease", parts, fetch)
+	switch path.Base(p) {
+	case "Release", "InRelease", "Release.gpg":
+		return h.mergeRelease(groupName, p, path.Base(p), parts, fetch)
+	case "Packages", "Packages.gz":
+		return mergePackages(p, parts), packagesContentType(p), nil
+	default:
+		return nil, "", fmt.Errorf("unsupported APT group index encoding")
 	}
-	return mergePackages(p, parts), packagesContentType(p), nil
 }
 
 func packagesContentType(p string) string {
@@ -105,7 +201,7 @@ func mergePackages(p string, parts []formats.GroupIndexPart) []byte {
 // mergeRelease builds the group's own Release: every architecture and component
 // its members declare, with checksums taken over the merged Packages indexes the
 // group itself serves at those paths.
-func (h *Handler) mergeRelease(groupName, p string, inline bool, parts []formats.GroupIndexPart,
+func (h *Handler) mergeRelease(groupName, p, kind string, parts []formats.GroupIndexPart,
 	fetch formats.GroupIndexFetcher,
 ) ([]byte, string, error) {
 	const contentType = "text/plain; charset=utf-8"
@@ -144,10 +240,13 @@ func (h *Handler) mergeRelease(groupName, p string, inline bool, parts []formats
 				}
 			}
 		}
+		if len(files) == 0 {
+			return nil, "", fmt.Errorf("no package indexes available for group Release")
+		}
 	}
 
 	body := renderRelease(dist, archs, components, h.groupReleaseDate(groupName, parts), files)
-	if !inline {
+	if kind == "Release" {
 		return body, contentType, nil
 	}
 
@@ -155,9 +254,19 @@ func (h *Handler) mergeRelease(groupName, p string, inline bool, parts []formats
 	// for that member's index, not for a union it never served. An unsigned
 	// group keeps serving the plain document, which is what [trusted=yes]
 	// sources expect.
-	repo, _ := h.deps.Repos.Get(context.Background(), groupName) // unreadable group == unsigned group
-	if repo == nil || !signingConfigured(repo) {
+	var repo *domain.Repository
+	if h.deps.Repos != nil {
+		repo, _ = h.deps.Repos.Get(context.Background(), groupName)
+	}
+	if !signingConfigured(repo) {
+		if kind == "Release.gpg" {
+			return nil, "", fmt.Errorf("group repository is not signed")
+		}
 		return body, contentType, nil
+	}
+	if kind == "Release.gpg" {
+		sig, err := detachSign(repo, body)
+		return sig, "application/pgp-signature", err
 	}
 	signed, err := clearSign(repo, body)
 	if err != nil {
