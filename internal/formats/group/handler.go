@@ -580,20 +580,22 @@ func (h *Handler) collectIndexParts(c *gin.Context, repoDef *domain.Repository, 
 		if normalize {
 			candidates = variants.GroupIndexMemberPaths(source)
 		}
-		advertised := false
 		if normalize && len(plans) > 0 && plans[0] != nil {
-			if paths, known := plans[0](memberName, source); known {
+			paths, known, err := plans[0](memberName, source)
+			if err != nil {
+				rec := silentMember()
+				rec.Body = bytes.NewBufferString(`{"error":"unsupported member index encoding"}`)
+				return nil, nil, &memberFailure{member: memberName, rec: rec}
+			}
+			if known {
 				candidates = paths
-				advertised = len(paths) > 0
 			}
 		}
-		attempted, contributed := false, false
 		for _, candidate := range candidates {
 			if !formats.RuleAllows(rule, candidate) ||
 				!formats.ProxyRuleAllows(ctx, h.deps.RoutingRules, memberRepo, http.MethodGet, candidate) {
 				continue
 			}
-			attempted = true
 			call := h.startMember(ctx, c, memberName, candidate, memberQuery, handler)
 			if !h.awaitAnswer(call) {
 				if strict != nil && strict.GroupIndexMemberFailureIsFatal(source, http.StatusBadGateway) {
@@ -644,7 +646,6 @@ func (h *Handler) collectIndexParts(c *gin.Context, repoDef *domain.Repository, 
 					return nil, nil, &memberFailure{member: memberName, rec: failure}
 				}
 			}
-			contributed = true
 			parts = append(parts, formats.GroupIndexPart{Member: memberName, Body: body})
 			contributing = append(contributing, memberName)
 			if claimer != nil && memberRepo.Type == domain.TypeHosted && claimer.GroupIndexClaimsName(source, body) {
@@ -652,11 +653,9 @@ func (h *Handler) collectIndexParts(c *gin.Context, repoDef *domain.Repository, 
 			}
 			break
 		}
-		if advertised && attempted && !contributed {
-			rec := silentMember()
-			rec.Body = bytes.NewBufferString(`{"error":"advertised member index is unavailable"}`)
-			return nil, nil, &memberFailure{member: memberName, rec: rec}
-		}
+		// A real 404 on every candidate is an absent index even when the
+		// shared Release advertises it (e.g. architecture-split mirrors).
+		// Non-404 upstream failures were handled above, not as absence.
 	}
 	return parts, contributing, nil
 }
@@ -713,9 +712,9 @@ func (h *Handler) indexMemberPlan(c *gin.Context, repoDef *domain.Repository,
 			}
 		}
 	}
-	return func(member, source string) ([]string, bool) {
+	return func(member, source string) ([]string, bool, error) {
 		if unknown[member] {
-			return nil, false
+			return nil, false, nil
 		}
 		return plan(member, source)
 	}
@@ -745,7 +744,7 @@ func (h *Handler) subIndexFetcher(c *gin.Context, repoDef *domain.Repository, me
 			var failure *memberFailure
 			parts, _, failure = h.collectIndexParts(c, repoDef, members, rule, strict, source, "", plan)
 			if failure != nil {
-				return nil, fmt.Errorf("%w: member %q could not serve %q", formats.ErrGroupIndexIncomplete, failure.member, source)
+				return nil, fmt.Errorf("%w: member %q could not serve %q (HTTP %d)", formats.ErrGroupIndexIncomplete, failure.member, source, failure.rec.Code)
 			}
 			cache[source] = parts
 		}

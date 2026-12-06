@@ -138,22 +138,22 @@ func (h *Handler) GroupIndexMemberPlan(metadata []formats.GroupIndexPart) format
 		}
 		members[part.Member] = m
 	}
-	return func(member, source string) ([]string, bool) {
+	return func(member, source string) ([]string, bool, error) {
 		m, exists := members[member]
 		if !exists {
-			return nil, true
+			return nil, true, nil
 		}
 		if len(m.indexes) == 0 {
-			return nil, false
+			return nil, false, nil
 		}
 		pieces := strings.Split(strings.TrimPrefix(source, "/"), "/")
 		if len(pieces) != 5 || pieces[4] != "Packages" {
-			return nil, false
+			return nil, false, nil
 		}
 		key := strings.Join(pieces[2:], "/")
 		variants, exists := m.indexes[key]
 		if !exists {
-			return nil, true
+			return nil, true, nil
 		}
 		var paths []string
 		for _, suffix := range []string{".xz", ".gz", ""} {
@@ -163,14 +163,14 @@ func (h *Handler) GroupIndexMemberPlan(metadata []formats.GroupIndexPart) format
 		}
 		if len(paths) == 0 {
 			// Unsupported encoding must not turn into a silent omission.
-			return h.GroupIndexMemberPaths(source), true
+			return nil, true, fmt.Errorf("no supported encoding for %s", source)
 		}
-		return paths, true
+		return paths, true, nil
 	}
 }
 
 // A failed upstream is not an empty index. An actual 404 is an ordinary
-// absent suite/path, unless the member explicitly advertised that index.
+// absent suite/path, even for shared metadata on architecture-split mirrors.
 func (h *Handler) GroupIndexMemberFailureIsFatal(_ string, status int) bool {
 	return status != http.StatusNotFound
 }
@@ -354,6 +354,28 @@ func (h *Handler) mergeRelease(groupName, p, kind string, parts []formats.GroupI
 		if len(files) == 0 {
 			return nil, "", fmt.Errorf("no package indexes available for group Release")
 		}
+
+		// Shared upstream Release files can advertise architectures or
+		// components unavailable on this mirror. Publish only concrete
+		// architectures and components for which this group served an index.
+		servedArchs, servedComponents := map[string]bool{}, map[string]bool{}
+		for _, file := range files {
+			pieces := strings.Split(file.relPath, "/")
+			servedComponents[pieces[0]] = true
+			servedArchs[strings.TrimPrefix(pieces[1], "binary-")] = true
+		}
+		var availableArchs, availableComponents []string
+		for _, arch := range archs {
+			if servedArchs[arch] {
+				availableArchs = append(availableArchs, arch)
+			}
+		}
+		for _, component := range components {
+			if servedComponents[component] {
+				availableComponents = append(availableComponents, component)
+			}
+		}
+		archs, components = availableArchs, availableComponents
 	}
 
 	body := renderRelease(dist, archs, components, h.groupReleaseDate(groupName, parts), files)
