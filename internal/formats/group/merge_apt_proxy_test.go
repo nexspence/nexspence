@@ -9,6 +9,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -118,11 +120,126 @@ func TestGroupMerge_AptCompressedProxyIndexes(t *testing.T) {
 				assert.Equal(t, http.StatusNotFound, get(r, base+"/public.gpg").Code)
 			}
 			// The hosted member must actually contribute to the mixed group.
-			putDeb(t, r, "apthosted", "curl_8.0.0_amd64.deb")
-			// The existing fixture uploads to the default suite, so only the
-			// proxy contributes to noble until a package is assigned to noble.
-			assert.Contains(t, get(r, "/repository/aptmixed"+index).Body.String(), "upstream-demo")
+			payload := "deb-payload-curl_8.0.0_amd64.deb"
+			req := httptest.NewRequest(http.MethodPut, "/repository/apthosted/pool/main/x/curl_8.0.0_amd64.deb?suite=noble", strings.NewReader(payload))
+			req.ContentLength = int64(len(payload))
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			require.Contains(t, []int{http.StatusCreated, http.StatusOK}, w.Code, w.Body.String())
+			mixed := get(r, "/repository/aptmixed"+index)
+			require.Equal(t, http.StatusOK, mixed.Code, mixed.Body.String())
+			assert.Contains(t, mixed.Body.String(), "upstream-demo")
+			assert.Contains(t, mixed.Body.String(), "Package: curl\n")
+			rel := get(r, "/repository/aptmixed/dists/noble/Release")
+			require.Equal(t, http.StatusOK, rel.Code, rel.Body.String())
+			assert.Equal(t, fmt.Sprintf("%x %d", sha256.Sum256(mixed.Body.Bytes()), mixed.Body.Len()),
+				releaseChecksums(rel.Body.String(), "SHA256")["main/binary-amd64/Packages"])
 			assert.Equal(t, http.StatusOK, get(r, "/repository/aptproxy/dists/noble/Release.gpg").Code)
 		})
 	}
+}
+
+// The independent manifests include overlapping main indexes and disjoint
+// components, plus two suites only Ubuntu provides. A request for an index
+// outside the member's manifest is an error in the test, not a benign 404.
+func TestGroupMerge_AptFiveProxyManifestDiscovery(t *testing.T) {
+	type source struct {
+		name, component string
+	}
+	sources := []source{
+		{"ubuntu", "main"}, {"microsoft", "main"}, {"hashicorp", "main"},
+		{"docker", "stable"}, {"nginx", "nginx"},
+	}
+	var repos []*domain.Repository
+	var names []any
+	var unexpected atomic.Int64
+	for _, src := range sources {
+		src := src
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			pieces := strings.Split(strings.TrimPrefix(req.URL.Path, "/"), "/")
+			if len(pieces) < 3 || pieces[0] != "dists" {
+				unexpected.Add(1)
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			suite := pieces[1]
+			if suite != "noble" && (src.name != "ubuntu" ||
+				(suite != "noble-updates" && suite != "noble-backports" && suite != "broken")) {
+				http.NotFound(w, req)
+				return
+			}
+			rel := src.component + "/binary-amd64/Packages"
+			body := fmt.Sprintf("Package: %s-demo\nVersion: 1\nArchitecture: amd64\nFilename: pool/%s/%s.deb\n\n", src.name, src.component, src.name)
+			switch strings.Join(pieces[2:], "/") {
+			case "Release", "InRelease":
+				_, _ = fmt.Fprintf(w, "Suite: %s\nDate: Wed, 05 Aug 2026 11:00:00 UTC\nArchitectures: amd64 arm64\nComponents: %s\nSHA256:\n %x %d %s\n",
+					suite, src.component, sha256.Sum256([]byte(body)), len(body), rel)
+			case rel:
+				if suite == "broken" {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				_, _ = io.WriteString(w, body)
+			default:
+				unexpected.Add(1)
+				w.WriteHeader(http.StatusInternalServerError)
+			}
+		}))
+		t.Cleanup(srv.Close)
+		repos = append(repos, &domain.Repository{
+			ID: "repo-" + src.name, Name: src.name, Type: domain.TypeProxy,
+			Format: "apt", Online: true, ProxyConfig: map[string]any{"remote_url": srv.URL},
+		})
+		names = append(names, src.name)
+	}
+	repos = append(repos, &domain.Repository{
+		ID: "repo-five", Name: "five", Type: domain.TypeGroup, Format: "apt", Online: true,
+		FormatConfig: map[string]any{"member_names": names},
+	})
+	repoRepo := testutil.NewRepoRepo(repos...)
+	d := formats.Deps{
+		Repos: repoRepo, Blobs: testutil.NewBlobStoreRepo(),
+		Components: testutil.NewComponentRepo(), Assets: testutil.NewAssetRepo(),
+		BlobStore: testutil.NewBlobStore(), BaseURL: "http://localhost:8080",
+	}
+	aptH := apt.New(d)
+	groupH := group.New(d, map[string]formats.FormatHandler{"apt": aptH})
+	r := gin.New()
+	r.Any("/repository/:repoName/*path", func(c *gin.Context) {
+		groupH.ServeHTTP(c)
+	})
+
+	for _, suite := range []string{"noble", "noble-updates", "noble-backports"} {
+		base := "/repository/five/dists/" + suite + "/"
+		rel := get(r, base+"InRelease")
+		require.Equal(t, http.StatusOK, rel.Code, rel.Body.String())
+		hashes := releaseChecksums(rel.Body.String(), "SHA256")
+		components := []string{"main"}
+		if suite == "noble" {
+			components = append(components, "stable", "nginx")
+		}
+		require.Len(t, hashes, 2*len(components))
+		for _, component := range components {
+			p := component + "/binary-amd64/Packages"
+			plain := get(r, base+p)
+			require.Equal(t, http.StatusOK, plain.Code, plain.Body.String())
+			assert.Equal(t, fmt.Sprintf("%x %d", sha256.Sum256(plain.Body.Bytes()), plain.Body.Len()), hashes[p])
+			gz := get(r, base+p+".gz")
+			require.Equal(t, http.StatusOK, gz.Code, gz.Body.String())
+			assert.Equal(t, fmt.Sprintf("%x %d", sha256.Sum256(gz.Body.Bytes()), gz.Body.Len()), hashes[p+".gz"])
+			for _, src := range sources {
+				if src.component == component && (suite == "noble" || src.name == "ubuntu") {
+					assert.Contains(t, plain.Body.String(), "Package: "+src.name+"-demo\n")
+				} else {
+					assert.NotContains(t, plain.Body.String(), "Package: "+src.name+"-demo\n")
+				}
+			}
+		}
+	}
+	// Failure of a declared index must not become a successful partial
+	// Release or a successful empty Packages answer.
+	broken := "/repository/five/dists/broken/"
+	require.Equal(t, http.StatusBadGateway, get(r, broken+"InRelease").Code)
+	require.Equal(t, http.StatusBadGateway, get(r, broken+"main/binary-amd64/Packages").Code)
+	assert.Zero(t, unexpected.Load(), "no upstream index outside a manifest was requested")
 }

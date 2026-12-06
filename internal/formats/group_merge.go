@@ -1,6 +1,8 @@
 package formats
 
 import (
+	"errors"
+
 	"github.com/gin-gonic/gin"
 
 	"github.com/nexspence-oss/nexspence/internal/domain"
@@ -139,4 +141,21 @@ type GroupIndexSourceVariants interface {
 // forwarded to any member (e.g. a group's own signing key).
 type GroupIndexLocalReader interface {
 	ServeGroupIndexLocal(c *gin.Context, repo *domain.Repository, path string) bool
+}
+
+// ErrGroupIndexIncomplete distinguishes an unavailable member from an index
+// which genuinely does not exist. A dependent merger must not sign around it.
+var ErrGroupIndexIncomplete = errors.New("group index is incomplete")
+
+// GroupIndexMemberPlan returns the ordered upstream paths for a member's
+// canonical index. known with an empty slice means that index is not published;
+// unknown preserves the format's normal probing behavior.
+type GroupIndexMemberPlan func(member, source string) (paths []string, known bool)
+
+// GroupIndexPlanner uses member metadata to avoid probing unrelated upstream
+// indexes. Direct and dependent index requests use the same selection policy.
+// Hosted members retain their existing handler semantics.
+type GroupIndexPlanner interface {
+	GroupIndexDiscoveryPath(source string) (string, bool)
+	GroupIndexMemberPlan(metadata []GroupIndexPart) GroupIndexMemberPlan
 }
