@@ -169,7 +169,7 @@ func TestGroupMerge_AptFiveProxyManifestDiscovery(t *testing.T) {
 			}
 			suite := pieces[1]
 			if suite != "noble" && (src.name != "ubuntu" ||
-				(suite != "noble-updates" && suite != "noble-backports" && suite != "broken")) {
+				(suite != "noble-updates" && suite != "noble-backports" && suite != "broken" && suite != "unsupported")) {
 				http.NotFound(w, req)
 				return
 			}
@@ -177,8 +177,25 @@ func TestGroupMerge_AptFiveProxyManifestDiscovery(t *testing.T) {
 			body := fmt.Sprintf("Package: %s-demo\nVersion: 1\nArchitecture: amd64\nFilename: pool/%s/%s.deb\n\n", src.name, src.component, src.name)
 			switch strings.Join(pieces[2:], "/") {
 			case "Release", "InRelease":
+				declared := rel
+				if suite == "unsupported" {
+					declared += ".zst"
+				}
 				_, _ = fmt.Fprintf(w, "Suite: %s\nDate: Wed, 05 Aug 2026 11:00:00 UTC\nArchitectures: amd64 arm64\nComponents: %s\nSHA256:\n %x %d %s\n",
-					suite, src.component, sha256.Sum256([]byte(body)), len(body), rel)
+					suite, src.component, sha256.Sum256([]byte(body)), len(body), declared)
+				if src.name == "ubuntu" {
+					// The archive and ports mirrors share Release metadata,
+					// but this mirror has no arm64 index in any encoding.
+					_, _ = fmt.Fprintf(w, " %x %d main/binary-arm64/Packages.xz\n %x %d main/binary-arm64/Packages\n",
+						sha256.Sum256([]byte(body)), len(body), sha256.Sum256([]byte(body)), len(body))
+				}
+			case "main/binary-arm64/Packages.xz", "main/binary-arm64/Packages":
+				if src.name != "ubuntu" {
+					unexpected.Add(1)
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				http.NotFound(w, req)
 			case rel:
 				if suite == "broken" {
 					w.WriteHeader(http.StatusServiceUnavailable)
@@ -218,6 +235,8 @@ func TestGroupMerge_AptFiveProxyManifestDiscovery(t *testing.T) {
 		base := "/repository/five/dists/" + suite + "/"
 		rel := get(r, base+"InRelease")
 		require.Equal(t, http.StatusOK, rel.Code, rel.Body.String())
+		assert.Equal(t, "amd64 all", releaseField(t, rel.Body.String(), "Architectures"))
+		assert.Equal(t, http.StatusNotFound, get(r, base+"main/binary-arm64/Packages").Code)
 		hashes := releaseChecksums(rel.Body.String(), "SHA256")
 		components := []string{"main"}
 		if suite == "noble" {
@@ -246,5 +265,8 @@ func TestGroupMerge_AptFiveProxyManifestDiscovery(t *testing.T) {
 	broken := "/repository/five/dists/broken/"
 	require.Equal(t, http.StatusBadGateway, get(r, broken+"InRelease").Code)
 	require.Equal(t, http.StatusBadGateway, get(r, broken+"main/binary-amd64/Packages").Code)
+	unsupported := "/repository/five/dists/unsupported/"
+	require.Equal(t, http.StatusBadGateway, get(r, unsupported+"InRelease").Code)
+	require.Equal(t, http.StatusBadGateway, get(r, unsupported+"main/binary-amd64/Packages").Code)
 	assert.Zero(t, unexpected.Load(), "no upstream index outside a manifest was requested")
 }

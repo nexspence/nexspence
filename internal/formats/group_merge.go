@@ -149,8 +149,9 @@ var ErrGroupIndexIncomplete = errors.New("group index is incomplete")
 
 // GroupIndexMemberPlan returns the ordered upstream paths for a member's
 // canonical index. known with an empty slice means that index is not published;
-// unknown preserves the format's normal probing behavior.
-type GroupIndexMemberPlan func(member, source string) (paths []string, known bool)
+// unknown preserves the format's normal probing behavior. An error means the
+// manifest describes an index that cannot safely be served.
+type GroupIndexMemberPlan func(member, source string) (paths []string, known bool, err error)
 
 // GroupIndexPlanner uses member metadata to avoid probing unrelated upstream
 // indexes. Direct and dependent index requests use the same selection policy.
