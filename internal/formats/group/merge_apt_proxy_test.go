@@ -29,6 +29,10 @@ import (
 const aptProxyPackages = "Package: upstream-demo\nVersion: 1.0\nArchitecture: amd64\nFilename: pool/main/u/upstream-demo/upstream-demo_1.0_amd64.deb\nDescription: example package\n\n"
 const aptProxyXZ = "/Td6WFoAAATm1rRGAgAhARYAAAB0L+Wj4ACVAHNdACgYSGbb2jCF/hbxb9Hl9JX72cRGDRs/RtiNadAPjCdPc9WroWC0MGOdoB8bjQQffgCU+5fWqqApXHM9J7rJ5BWytnNFzpXU2PW8X5VkVNlaIErit5wTc8LEdH//6jcQntroQep2yI7S+6ajEHvbuieGFgAAACZ7SgcpRLZZAAGPAZYBAAAvjzqIscRn+wIAAAAABFla"
 
+// A real minimal Debian archive built with dpkg-deb -Zgzip, containing a
+// synthetic control file. Explicit suite uploads require valid DEB metadata.
+const aptHostedDeb = "ITxhcmNoPgpkZWJpYW4tYmluYXJ5ICAgMCAgICAgICAgICAgMCAgICAgMCAgICAgMTAwNjQ0ICA0ICAgICAgICAgYAoyLjAKY29udHJvbC50YXIuZ3ogIDAgICAgICAgICAgIDAgICAgIDAgICAgIDEwMDY0NCAgMjM5ICAgICAgIGAKH4sIAAAAAAACA+3RTWrDMBAFYK11irlAHdvYDphSGug2EGjoXsjTWCS2jDSG5PZVsgz9oQsXCu8DaQSamc3LVmpxebKu61tN7usn73VTl4pq9QfmKCYQqeC9fNf30/8/la2sHyX408L5N1X1Zf5lcZd/UZRVoyhH/ovbGXs0B26p91G4e+h48PqNQ3R+bKnIcr0JtnfCVuaQ2szQNZXeGjdKOhxa2nMUepR0P/PZDNOJM+uHJ/3C0QY3yW3R62WUnsVZ2uz2dAh+nug6Qu/ufF2sFQAAAAAAAAAAAAAAAAAAAAAA/NoHg1JNLwAoAAAKZGF0YS50YXIuZ3ogICAgIDAgICAgICAgICAgIDAgICAgIDAgICAgIDEwMDY0NCAgOTEgICAgICAgIGAKH4sIAAAAAAACA+3KsQmAMAAEwIySCVSEmHmcIBB1f4OliFamumv+4X8Yw++mJqd0ZXPPh56XNIeYQgfHtq81xlBL2d9+XzsAAAAAAAAAAAB0dALwuNW4ACgAAAo="
+
 func TestGroupMerge_AptCompressedProxyIndexes(t *testing.T) {
 	for _, encoding := range []string{"xz", "gz"} {
 		t.Run(encoding, func(t *testing.T) {
@@ -120,8 +124,9 @@ func TestGroupMerge_AptCompressedProxyIndexes(t *testing.T) {
 				assert.Equal(t, http.StatusNotFound, get(r, base+"/public.gpg").Code)
 			}
 			// The hosted member must actually contribute to the mixed group.
-			payload := "deb-payload-curl_8.0.0_amd64.deb"
-			req := httptest.NewRequest(http.MethodPut, "/repository/apthosted/pool/main/x/curl_8.0.0_amd64.deb?suite=noble", strings.NewReader(payload))
+			payload, err := base64.StdEncoding.DecodeString(aptHostedDeb)
+			require.NoError(t, err)
+			req := httptest.NewRequest(http.MethodPut, "/repository/apthosted/pool/main/h/hosted-demo_1.0_amd64.deb?suite=noble", bytes.NewReader(payload))
 			req.ContentLength = int64(len(payload))
 			w := httptest.NewRecorder()
 			r.ServeHTTP(w, req)
@@ -129,7 +134,7 @@ func TestGroupMerge_AptCompressedProxyIndexes(t *testing.T) {
 			mixed := get(r, "/repository/aptmixed"+index)
 			require.Equal(t, http.StatusOK, mixed.Code, mixed.Body.String())
 			assert.Contains(t, mixed.Body.String(), "upstream-demo")
-			assert.Contains(t, mixed.Body.String(), "Package: curl\n")
+			assert.Contains(t, mixed.Body.String(), "Package: hosted-demo\n")
 			rel := get(r, "/repository/aptmixed/dists/noble/Release")
 			require.Equal(t, http.StatusOK, rel.Code, rel.Body.String())
 			assert.Equal(t, fmt.Sprintf("%x %d", sha256.Sum256(mixed.Body.Bytes()), mixed.Body.Len()),
