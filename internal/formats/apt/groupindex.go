@@ -16,6 +16,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -61,10 +62,117 @@ func (h *Handler) GroupIndexSourcePath(p string) (string, bool) {
 // The actual variant is requested through the usual proxy cache, not stored
 // under a different path, so direct proxy clients still receive original bytes.
 func (h *Handler) GroupIndexMemberPaths(source string) []string {
-	if path.Base(source) == "Packages" {
+	switch path.Base(source) {
+	case "Packages":
 		return []string{source, source + ".xz", source + ".gz"}
+	case "Release":
+		return []string{source, path.Join(path.Dir(source), "InRelease")}
+	case "InRelease":
+		return []string{source, path.Join(path.Dir(source), "Release")}
+	default:
+		return []string{source}
 	}
-	return []string{source}
+}
+
+// GroupIndexDiscoveryPath selects metadata for a direct Packages request.
+// Release and InRelease can both describe the same suite; a 404 on one
+// permits falling back to the other.
+func (h *Handler) GroupIndexDiscoveryPath(source string) (string, bool) {
+	pieces := strings.Split(strings.TrimPrefix(source, "/"), "/")
+	if len(pieces) != 5 || pieces[0] != "dists" || pieces[4] != "Packages" ||
+		!strings.HasPrefix(pieces[3], "binary-") || !validDist(source) {
+		return "", false
+	}
+	return "/dists/" + pieces[1] + "/InRelease", true
+}
+
+// GroupIndexMemberPlan uses actual checksum paths, not the Cartesian product
+// of every member's Architectures and Components. Prefer an advertised
+// compressed representation: upstreams often advertise plain checksums but
+// only serve compressed files. A member with old/checksum-less metadata keeps
+// the existing probing fallback. A missing suite contributes no proxy index.
+func (h *Handler) GroupIndexMemberPlan(metadata []formats.GroupIndexPart) formats.GroupIndexMemberPlan {
+	type manifest struct {
+		indexes map[string]map[string]bool
+	}
+	members := make(map[string]manifest, len(metadata))
+	for _, part := range metadata {
+		m := manifest{indexes: make(map[string]map[string]bool)}
+		inChecksums := false
+		for _, line := range strings.Split(string(part.Body), "\n") {
+			if line == "" {
+				continue
+			}
+			if line[0] != ' ' && line[0] != '\t' {
+				switch strings.TrimSpace(line) {
+				case "MD5Sum:", "SHA1:", "SHA256:", "SHA512:":
+					inChecksums = true
+				default:
+					inChecksums = false
+				}
+				continue
+			}
+			if !inChecksums {
+				continue
+			}
+			fields := strings.Fields(line)
+			if len(fields) != 3 {
+				continue
+			}
+			rel := fields[2]
+			pieces := strings.Split(rel, "/")
+			if len(pieces) != 3 || !releaseName.MatchString(pieces[0]) ||
+				!strings.HasPrefix(pieces[1], "binary-") || !releaseName.MatchString(pieces[1]) {
+				continue
+			}
+			switch pieces[2] {
+			case "Packages", "Packages.xz", "Packages.gz", "Packages.bz2", "Packages.zst", "Packages.lz4":
+			default:
+				continue
+			}
+			key := strings.Join(pieces[:2], "/") + "/Packages"
+			if m.indexes[key] == nil {
+				m.indexes[key] = make(map[string]bool)
+			}
+			m.indexes[key][rel] = true
+		}
+		members[part.Member] = m
+	}
+	return func(member, source string) ([]string, bool) {
+		m, exists := members[member]
+		if !exists {
+			return nil, true
+		}
+		if len(m.indexes) == 0 {
+			return nil, false
+		}
+		pieces := strings.Split(strings.TrimPrefix(source, "/"), "/")
+		if len(pieces) != 5 || pieces[4] != "Packages" {
+			return nil, false
+		}
+		key := strings.Join(pieces[2:], "/")
+		variants, exists := m.indexes[key]
+		if !exists {
+			return nil, true
+		}
+		var paths []string
+		for _, suffix := range []string{".xz", ".gz", ""} {
+			if variants[key+suffix] {
+				paths = append(paths, source+suffix)
+			}
+		}
+		if len(paths) == 0 {
+			// Unsupported encoding must not turn into a silent omission.
+			return h.GroupIndexMemberPaths(source), true
+		}
+		return paths, true
+	}
+}
+
+// A failed upstream is not an empty index. An actual 404 is an ordinary
+// absent suite/path, unless the member explicitly advertised that index.
+func (h *Handler) GroupIndexMemberFailureIsFatal(_ string, status int) bool {
+	return status != http.StatusNotFound
 }
 
 // Bound the expanded index and the XZ dictionary independently. Ubuntu's
@@ -232,6 +340,9 @@ func (h *Handler) mergeRelease(groupName, p, kind string, parts []formats.GroupI
 					rel := component + "/binary-" + arch + "/Packages" + suffix
 					body, err := fetch("/dists/" + dist + "/" + rel)
 					if err != nil {
+						if errors.Is(err, formats.ErrGroupIndexIncomplete) {
+							return nil, "", err
+						}
 						// A path no member serves is a path the group does not
 						// serve either, so it belongs in no checksum section.
 						continue
