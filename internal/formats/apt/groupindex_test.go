@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -56,6 +57,26 @@ func TestApt_GroupIndexSourcePath(t *testing.T) {
 	assert.Equal(t, "/dists/focal/Release", src, "sign the group's rebuilt Release")
 	_, ok = h.GroupIndexSourcePath("/dists/focal/main/binary-amd64/Packages.xz")
 	assert.False(t, ok, "unsupported encodings are rejected by the local group reader")
+}
+
+// An APT group's members are upstream archives, and one archive being down is
+// an everyday event: a member whose upstream failed contributes nothing, and
+// it must not decide what the group serves (#848).
+func TestApt_GroupIndexMemberFailureIsNeverFatal(t *testing.T) {
+	h := apt.New(formats.Deps{})
+	for _, status := range []int{http.StatusNotFound, http.StatusBadGateway, http.StatusServiceUnavailable} {
+		assert.False(t, h.GroupIndexMemberFailureIsFatal("/dists/focal/main/binary-amd64/Packages", status),
+			"a member that could not answer must not fail the whole group")
+	}
+}
+
+// APT's merge failures stay fatal: a merge that cannot be completed is a 502,
+// never a degradation to one member's raw document, whose checksums and
+// signature describe that member and not the group.
+func TestApt_GroupIndexMergeFailureIsFatal(t *testing.T) {
+	h := apt.New(formats.Deps{})
+	assert.True(t, h.GroupIndexMergeFailureIsFatal("/dists/focal/Release"))
+	assert.True(t, h.GroupIndexMergeFailureIsFatal("/dists/focal/main/binary-amd64/Packages"))
 }
 
 func TestApt_MergeGroupIndex_UnionsStanzas(t *testing.T) {

@@ -171,10 +171,17 @@ func (h *Handler) GroupIndexMemberPlan(metadata []formats.GroupIndexPart) format
 
 // GroupIndexMemberFailureIsFatal implements formats.GroupIndexStrictMerger.
 //
-// A failed upstream is not an empty index. An actual 404 is an ordinary
-// absent suite/path, even for shared metadata on architecture-split mirrors.
-func (h *Handler) GroupIndexMemberFailureIsFatal(_ string, status int) bool {
-	return status != http.StatusNotFound
+// Always false: an APT group's members are upstream archives, and one archive
+// being down is an everyday event — a member whose upstream failed must not
+// decide what the group serves (#848). The group serves what its remaining
+// members hold.
+//
+// Implementing the interface at all is what routes APT's merge failures
+// through the group layer's strict branch (an honest 502) instead of its
+// default degrade-to-the-first-member's-document behavior: the two failure
+// modes are independent, and this format only needs to opt into the second one.
+func (h *Handler) GroupIndexMemberFailureIsFatal(_ string, _ int) bool {
+	return false
 }
 
 // Bound the expanded index and the XZ dictionary independently. Ubuntu's
@@ -247,7 +254,7 @@ func (h *Handler) ServeGroupIndexLocal(c *gin.Context, repo *domain.Repository, 
 	return false
 }
 
-// GroupIndexMergeFailureIsFatal implements formats.GroupIndexStrictMerger.
+// GroupIndexMergeFailureIsFatal implements formats.GroupIndexMergeFailurePolicy.
 //
 // Never fall back to a member's raw document after an APT merge fails: its
 // encoding, checksums or signature may not describe the group.
@@ -349,7 +356,16 @@ func (h *Handler) mergeRelease(groupName, p, kind string, parts []formats.GroupI
 					body, err := fetch("/dists/" + dist + "/" + rel)
 					if err != nil {
 						if errors.Is(err, formats.ErrGroupIndexIncomplete) {
-							return nil, "", err
+							if h.GroupIndexMemberFailureIsFatal(rel, http.StatusBadGateway) {
+								return nil, "", err
+							}
+							// A member that could not answer leaves this
+							// index out. The group does not vouch for an
+							// index it could not produce, so the
+							// architecture it belongs to drops out of the
+							// Release below — one archive being down must
+							// not make the whole suite unusable (#848).
+							continue
 						}
 						// A path no member serves is a path the group does not
 						// serve either, so it belongs in no checksum section.

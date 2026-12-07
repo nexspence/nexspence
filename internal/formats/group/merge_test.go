@@ -191,13 +191,18 @@ func TestGroupMerge_SourcePathMapping(t *testing.T) {
 	assert.Equal(t, "sha1(m1=a;m2=b;)", w.Body.String())
 }
 
-func TestGroupMerge_AllMiss404(t *testing.T) {
+// A member that could not answer is a different fact from "the index does not
+// exist": a group whose members all failed must say what broke instead of
+// answering 404 for an index nobody could be asked about.
+func TestGroupMerge_AllMembersFailIsBadGateway(t *testing.T) {
 	r := buildMergeEngine(nil,
 		mergeGroup("g5", "down1", "down2"),
 		mergeMember("down1", "FAIL"), mergeMember("down2", "FAIL"))
 
 	w := get(r, "/repository/g5/index")
-	assert.Equal(t, http.StatusNotFound, w.Code)
+	assert.Equal(t, http.StatusBadGateway, w.Code)
+	assert.Contains(t, w.Body.String(), "down1", "the answer must name the member that could not answer")
+	assert.Contains(t, w.Body.String(), "502", "the answer must name the status that broke it")
 }
 
 func TestGroupMerge_MergeErrorServesFirstPart(t *testing.T) {

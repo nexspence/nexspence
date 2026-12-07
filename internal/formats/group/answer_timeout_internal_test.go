@@ -33,6 +33,24 @@ func (h *memberHandler) ServeHTTP(c *gin.Context) {
 	c.Data(http.StatusOK, "text/plain", []byte("SERVED"))
 }
 
+// GroupIndexSourcePath makes the handler a merger, so the index path of the
+// group layer can be exercised here too. A path that is not an index keeps
+// the artifact fan-out the other tests in this file cover.
+func (h *memberHandler) GroupIndexSourcePath(p string) (string, bool) {
+	if p == "/index" {
+		return p, true
+	}
+	return "", false
+}
+
+func (h *memberHandler) MergeGroupIndex(_, _ string, parts []formats.GroupIndexPart) ([]byte, string, error) {
+	var merged []byte
+	for _, part := range parts {
+		merged = append(merged, part.Body...)
+	}
+	return merged, "text/plain", nil
+}
+
 func groupWithMembers(t *testing.T, groupName string, silent map[string]bool, members ...string) *gin.Engine {
 	t.Helper()
 	names := make([]any, 0, len(members))
@@ -98,4 +116,34 @@ func TestGroup_MemberThatNeverAnswersIsReportedWhenNothingElseServes(t *testing.
 	assert.Equal(t, http.StatusBadGateway, w.Code)
 	assert.Contains(t, w.Body.String(), "silent")
 	assert.Contains(t, w.Body.String(), "did not answer")
+}
+
+// The index path answers the same way: a member that never answers is a
+// member that could not serve, and a group with no other member to serve the
+// index must say what happened instead of claiming the index does not exist.
+func TestGroup_IndexMemberThatNeverAnswersIsReportedWhenNothingElseServes(t *testing.T) {
+	shortAnswerTimeout(t)
+	r := groupWithMembers(t, "grp", map[string]bool{"silent": true}, "silent")
+
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/repository/grp/index", nil)
+	r.ServeHTTP(w, req)
+
+	assert.Equal(t, http.StatusBadGateway, w.Code)
+	assert.Contains(t, w.Body.String(), "silent")
+	assert.Contains(t, w.Body.String(), "did not answer")
+}
+
+// A member that never answers does not decide what the group serves, index
+// or artifact.
+func TestGroup_IndexMemberThatNeverAnswersDoesNotHoldTheGroup(t *testing.T) {
+	shortAnswerTimeout(t)
+	r := groupWithMembers(t, "grp", map[string]bool{"silent": true}, "silent", "healthy")
+
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/repository/grp/index", nil)
+	r.ServeHTTP(w, req)
+
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Equal(t, "SERVED", w.Body.String())
 }

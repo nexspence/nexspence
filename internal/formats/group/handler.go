@@ -475,6 +475,7 @@ func (h *Handler) serveMergedIndex(c *gin.Context, repoDef *domain.Repository, m
 	}
 
 	var plan formats.GroupIndexMemberPlan
+	var discoveryFault *memberFault
 	if planner, ok := merger.(formats.GroupIndexPlanner); ok {
 		if discovery, isIndex := planner.GroupIndexDiscoveryPath(source); isIndex && formats.RuleAllows(rule, discovery) {
 			var proxies []string
@@ -485,16 +486,17 @@ func (h *Handler) serveMergedIndex(c *gin.Context, repoDef *domain.Repository, m
 				}
 			}
 			if len(proxies) > 0 {
-				metadata, _, failure := h.collectIndexParts(c, repoDef, proxies, rule, strict, discovery, "")
+				metadata, _, failure, fault := h.collectIndexParts(c, repoDef, proxies, rule, strict, discovery, "")
 				if failure != nil {
 					h.relayMemberFailure(c, failure.member, failure.rec)
 					return
 				}
+				discoveryFault = fault
 				plan = h.indexMemberPlan(c, repoDef, rule, planner, discovery, metadata)
 			}
 		}
 	}
-	parts, contributing, failure := h.collectIndexParts(c, repoDef, members, rule, strict, source, memberQuery, plan)
+	parts, contributing, failure, fault := h.collectIndexParts(c, repoDef, members, rule, strict, source, memberQuery, plan)
 	if failure != nil {
 		// Relayed verbatim: the member's handler already phrased the failure in
 		// its own protocol's error shape, and re-wrapping it would cost the
@@ -504,6 +506,19 @@ func (h *Handler) serveMergedIndex(c *gin.Context, repoDef *domain.Repository, m
 	}
 
 	if len(parts) == 0 {
+		if fault == nil {
+			fault = discoveryFault
+		}
+		if fault != nil {
+			// A member that could not answer is a different fact from "the
+			// index does not exist": the group must not answer 404 for an
+			// index it could not check.
+			c.JSON(http.StatusBadGateway, gin.H{
+				"error": fmt.Sprintf("group %q: no member could serve %q — member %q could not answer: %s",
+					repoDef.Name, requestPath, fault.member, fault.reason),
+			})
+			return
+		}
 		c.JSON(http.StatusNotFound, gin.H{
 			"error": fmt.Sprintf("index not found in any member of group %q", repoDef.Name),
 		})
@@ -559,16 +574,22 @@ type memberFailure struct {
 // 2xx bodies in eligibleMembers order (hosted first; that order = priority). A member that failed is
 // skipped so one down upstream cannot take the group with it, unless the merger
 // calls that failure fatal — then it comes back for the caller to relay.
+//
+// A member that could not answer and whose failure the merger does not call
+// fatal leaves a fault behind: the fact that it could not be consulted is what
+// separates an index nobody has from an index nobody could be asked about, and
+// only the second may be reported when no member served.
 func (h *Handler) collectIndexParts(c *gin.Context, repoDef *domain.Repository, members []string,
 	rule *domain.RoutingRule, strict formats.GroupIndexStrictMerger, source, memberQuery string,
 	plans ...formats.GroupIndexMemberPlan,
-) ([]formats.GroupIndexPart, []string, *memberFailure) {
+) ([]formats.GroupIndexPart, []string, *memberFailure, *memberFault) {
 	ctx := c.Request.Context()
 	claimer, _ := h.formatRegistry[string(repoDef.Format)].(formats.GroupIndexNameClaimer)
 	variants, _ := h.formatRegistry[string(repoDef.Format)].(formats.GroupIndexSourceVariants)
 
 	var parts []formats.GroupIndexPart
 	var contributing []string
+	var fault *memberFault
 	claimed := false
 	for _, memberRepo := range h.eligibleMembers(ctx, members, repoDef) {
 		memberName := memberRepo.Name
@@ -601,17 +622,20 @@ func (h *Handler) collectIndexParts(c *gin.Context, repoDef *domain.Repository, 
 			if err != nil {
 				rec := silentMember()
 				rec.Body = bytes.NewBufferString(`{"error":"unsupported member index encoding"}`)
-				return nil, nil, &memberFailure{member: memberName, rec: rec}
+				return nil, nil, &memberFailure{member: memberName, rec: rec}, nil
 			}
 			if known {
 				candidates = paths
 			}
 		}
-		body, found, failure := h.askMemberForIndex(c, repoDef, memberRepo, handler, source, memberQuery, candidates, normalize, strict, rule)
+		body, found, failure, skipped := h.askMemberForIndex(c, repoDef, memberRepo, handler, source, memberQuery, candidates, normalize, strict, rule)
 		if failure != nil {
-			return nil, nil, failure
+			return nil, nil, failure, nil
 		}
 		if !found {
+			if skipped != nil && fault == nil {
+				fault = skipped
+			}
 			// A real 404 on every candidate is an absent index even when the
 			// shared Release advertises it (e.g. architecture-split mirrors).
 			// Non-404 upstream failures were handled above, not as absence.
@@ -623,7 +647,7 @@ func (h *Handler) collectIndexParts(c *gin.Context, repoDef *domain.Repository, 
 			claimed = true
 		}
 	}
-	return parts, contributing, nil
+	return parts, contributing, nil, fault
 }
 
 // askMemberForIndex asks one member for the index at the given candidates and
@@ -637,12 +661,15 @@ func (h *Handler) collectIndexParts(c *gin.Context, repoDef *domain.Repository, 
 //
 // A nil body with a nil failure means the member has no such index: every
 // candidate answered 404. A non-nil failure is one the merger calls fatal, so
-// the group must not present a result merged around it.
+// the group must not present a result merged around it. A non-nil fault is a
+// member that could not answer where the merger does not call that fatal: it
+// contributes nothing, and it is what the fan-out reports when no member
+// served.
 func (h *Handler) askMemberForIndex(c *gin.Context, repoDef *domain.Repository,
 	memberRepo *domain.Repository, handler formats.FormatHandler, source, memberQuery string,
 	candidates []string, normalize bool, strict formats.GroupIndexStrictMerger,
 	rule *domain.RoutingRule,
-) ([]byte, bool, *memberFailure) {
+) ([]byte, bool, *memberFailure, *memberFault) {
 	ctx := c.Request.Context()
 	memberName := memberRepo.Name
 	variants, _ := h.formatRegistry[string(repoDef.Format)].(formats.GroupIndexSourceVariants)
@@ -655,9 +682,9 @@ func (h *Handler) askMemberForIndex(c *gin.Context, repoDef *domain.Repository,
 		call := h.startMember(ctx, c, memberName, candidate, memberQuery, handler)
 		if !h.awaitAnswer(call) {
 			if strict != nil && strict.GroupIndexMemberFailureIsFatal(source, http.StatusBadGateway) {
-				return nil, false, &memberFailure{member: memberName, rec: silentMember()}
+				return nil, false, &memberFailure{member: memberName, rec: silentMember()}, nil
 			}
-			break
+			return nil, false, nil, &memberFault{member: memberName, reason: "it did not answer in time"}
 		}
 		<-call.done
 
@@ -683,9 +710,20 @@ func (h *Handler) askMemberForIndex(c *gin.Context, repoDef *domain.Repository,
 					rec = silentMember()
 					rec.Body = bytes.NewBufferString(fmt.Sprintf(`{"error":"upstream index request failed (HTTP %d)"}`, status))
 				}
-				return nil, false, &memberFailure{member: memberName, rec: rec}
+				return nil, false, &memberFailure{member: memberName, rec: rec}, nil
 			}
-			break
+			if status == http.StatusNotFound {
+				// A member's own 404 is an absent index, not a member that
+				// could not answer: it contributes nothing and blames
+				// nothing. (A member that relayed an upstream failure as its
+				// own miss answers under the upstream's status, which is not
+				// a 404 — that is the case below.)
+				return nil, false, nil, nil
+			}
+			// The merger calls this failure survivable, so the member
+			// contributes nothing — but it could not be consulted, and that is
+			// what the group reports if no member serves the index.
+			return nil, false, nil, indexMemberFault(memberName, status, code)
 		}
 		body := rec.Body.Bytes()
 		if normalize {
@@ -696,17 +734,32 @@ func (h *Handler) askMemberForIndex(c *gin.Context, repoDef *domain.Repository,
 				body, err = variants.DecodeGroupIndexMember(candidate, body)
 			}
 			if err != nil {
-				failure := httptest.NewRecorder()
-				failure.Code = http.StatusBadGateway
-				failure.Body = bytes.NewBufferString(`{"error":"invalid or truncated member index"}`)
-				return nil, false, &memberFailure{member: memberName, rec: failure}
+				if strict != nil && strict.GroupIndexMemberFailureIsFatal(source, http.StatusBadGateway) {
+					failure := httptest.NewRecorder()
+					failure.Code = http.StatusBadGateway
+					failure.Body = bytes.NewBufferString(`{"error":"invalid or truncated member index"}`)
+					return nil, false, &memberFailure{member: memberName, rec: failure}, nil
+				}
+				// A body the group cannot use is a member that could not
+				// serve: the merger's policy decides whether that is fatal.
+				return nil, false, nil, &memberFault{member: memberName, reason: "its index could not be decoded"}
 			}
 		}
 		// found is true even for an empty body: an index with no packages is a
 		// real index, and the group's Release must vouch for it.
-		return body, true, nil
+		return body, true, nil, nil
 	}
-	return nil, false, nil
+	return nil, false, nil, nil
+}
+
+// indexMemberFault describes a member that could not answer the index. A
+// member that relayed its upstream's failure as its own miss did not break on
+// its own account — the upstream is what failed.
+func indexMemberFault(member string, status, answered int) *memberFault {
+	if status != answered {
+		return &memberFault{member: member, reason: fmt.Sprintf("its upstream answered %d", status)}
+	}
+	return &memberFault{member: member, reason: fmt.Sprintf("it answered %d", status)}
 }
 
 // mergeIndexParts merges the collected member bodies. A format whose document
@@ -791,9 +844,17 @@ func (h *Handler) subIndexFetcher(c *gin.Context, repoDef *domain.Repository, me
 		parts, cached := cache[source]
 		if !cached {
 			var failure *memberFailure
-			parts, _, failure = h.collectIndexParts(c, repoDef, members, rule, strict, source, "", plan)
+			var fault *memberFault
+			parts, _, failure, fault = h.collectIndexParts(c, repoDef, members, rule, strict, source, "", plan)
 			if failure != nil {
 				return nil, fmt.Errorf("%w: member %q could not serve %q (HTTP %d)", formats.ErrGroupIndexIncomplete, failure.member, source, failure.rec.Code)
+			}
+			if len(parts) == 0 && fault != nil {
+				// A path a member could not answer is a degraded path, not an
+				// absent one: the group must not describe an index it could
+				// not produce as one it does not have.
+				return nil, fmt.Errorf("%w: member %q could not answer %q (%s)",
+					formats.ErrGroupIndexIncomplete, fault.member, source, fault.reason)
 			}
 			cache[source] = parts
 		}
