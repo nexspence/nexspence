@@ -109,7 +109,7 @@ func basicReq(username, password string) *http.Request {
 
 func buildOptionalAuthRouterGuarded(svc *service.UserService, guard *loginguard.Guard, log *zap.SugaredLogger) *gin.Engine {
 	r := gin.New()
-	r.Use(handlers.OptionalAuth(svc, nil, guard, log))
+	r.Use(handlers.OptionalAuth(svc, nil, guard, log, false))
 	r.GET("/open", func(c *gin.Context) {
 		username, _ := c.Get("username")
 		c.JSON(http.StatusOK, gin.H{"user": username})
@@ -195,7 +195,7 @@ func TestDockerV2Auth_RepeatedBasicFailures_Get429(t *testing.T) {
 	svc := newUserSvc(activeUser("dave", "pw"))
 
 	r := gin.New()
-	h := handlers.DockerV2Auth(svc, nil, guard, zap.NewNop().Sugar())
+	h := handlers.DockerV2Auth(svc, nil, guard, zap.NewNop().Sugar(), false)
 	r.GET("/v2/", h)
 
 	dockerReq := func() *http.Request {

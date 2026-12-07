@@ -22,10 +22,10 @@ import (
 func buildDockerTokenRouter(svc *service.UserService, anonymousEnabled bool) *gin.Engine {
 	issuer := auth.NewService(testSecret, 24, bcryptCostTest)
 	r := gin.New()
-	h := handlers.DockerToken(issuer, svc, nil, anonymousEnabled, 24*time.Hour, nil, nil)
+	h := handlers.DockerToken(issuer, svc, nil, anonymousEnabled, 24*time.Hour, nil, nil, false)
 	r.GET("/v2/token", h)
 	r.POST("/v2/token", h)
-	r.GET("/v2/", handlers.DockerV2Auth(svc, nil, nil, nil))
+	r.GET("/v2/", handlers.DockerV2Auth(svc, nil, nil, nil, false))
 	return r
 }
 
@@ -98,7 +98,7 @@ func TestDockerToken_AnonymousToken_StaysAnonymousThroughOptionalAuth(t *testing
 	require.NotEmpty(t, token)
 
 	probe := gin.New()
-	probe.Use(handlers.OptionalAuth(svc, nil, nil, nil))
+	probe.Use(handlers.OptionalAuth(svc, nil, nil, nil, false))
 	probe.GET("/probe", func(c *gin.Context) {
 		userID, _ := c.Get("userID")
 		username, _ := c.Get("username")
@@ -203,7 +203,7 @@ func TestDockerToken_RepeatedFailures_Get429(t *testing.T) {
 	svc := newUserSvc(activeUser("guy", "right"))
 	issuer := auth.NewService(testSecret, 24, bcryptCostTest)
 	r := gin.New()
-	r.GET("/v2/token", handlers.DockerToken(issuer, svc, nil, true, 24*time.Hour, guard, nil))
+	r.GET("/v2/token", handlers.DockerToken(issuer, svc, nil, true, 24*time.Hour, guard, nil, false))
 
 	creds := "Basic " + base64.StdEncoding.EncodeToString([]byte("guy:wrong"))
 	var code int
