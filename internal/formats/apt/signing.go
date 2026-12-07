@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/ProtonMail/go-crypto/openpgp"
@@ -93,9 +94,49 @@ func clearSign(repo *domain.Repository, body []byte) ([]byte, error) {
 	if err := w.Close(); err != nil {
 		return nil, fmt.Errorf("clearsign: %w", err)
 	}
+	// GnuPG 2.4.4 can misparse a v4 cleartext signature without CRC24
+	// when its base64 has no padding (T7071). RFC 9580 allows the footer
+	// for interoperability. Re-armor only the signature packet, preserving
+	// the signed text byte-for-byte. Do not add a footer to v6 signatures.
+	if entity.PrivateKey.Version == 4 {
+		return clearSignatureWithChecksum(buf.Bytes())
+	}
 	// A trailing newline keeps the armor block well-formed for apt's parser.
 	buf.WriteByte('\n')
 	return buf.Bytes(), nil
+}
+
+func clearSignatureWithChecksum(signed []byte) ([]byte, error) {
+	// The cleartext is dash-escaped, so the unescaped signature delimiter
+	// can only be the signature block produced by clearsign.Encode.
+	const marker = "\n-----BEGIN PGP SIGNATURE-----"
+	i := bytes.LastIndex(signed, []byte(marker))
+	if i < 0 {
+		return nil, fmt.Errorf("clearsign: missing signature armor")
+	}
+	i++
+	block, err := armor.Decode(bytes.NewReader(signed[i:]))
+	if err != nil {
+		return nil, fmt.Errorf("clearsign armor: %w", err)
+	}
+	if block.Type != openpgp.SignatureType {
+		return nil, fmt.Errorf("clearsign: unexpected armor type %q", block.Type)
+	}
+
+	var out bytes.Buffer
+	out.Write(signed[:i])
+	w, err := armor.EncodeWithChecksumOption(&out, block.Type, block.Header, true)
+	if err != nil {
+		return nil, fmt.Errorf("clearsign armor: %w", err)
+	}
+	if _, err := io.Copy(w, block.Body); err != nil {
+		return nil, fmt.Errorf("clearsign armor: %w", err)
+	}
+	if err := w.Close(); err != nil {
+		return nil, fmt.Errorf("clearsign armor: %w", err)
+	}
+	out.WriteByte('\n')
+	return out.Bytes(), nil
 }
 
 // detachSign produces the Release.gpg counterpart of a Release document.
