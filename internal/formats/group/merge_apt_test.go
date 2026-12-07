@@ -24,14 +24,19 @@ import (
 )
 
 // buildAptGroupEngine wires real apt handlers for members and a group over them.
-func buildAptGroupEngine(t *testing.T, groupName string, memberNames ...string) *gin.Engine {
+//
+// A member is a repository of its own: a hosted one is made from its name,
+// while a proxy member carries an upstream of its own — only a proxy has an
+// upstream that can fail, and a failing member is what some of these tests
+// are about.
+func buildAptGroupEngine(t *testing.T, groupName string, members ...*domain.Repository) *gin.Engine {
 	t.Helper()
 
-	repos := make([]*domain.Repository, 0, len(memberNames)+1)
-	ms := make([]interface{}, len(memberNames))
-	for i, name := range memberNames {
-		repos = append(repos, testutil.SimpleRepo(name, "apt"))
-		ms[i] = name
+	repos := make([]*domain.Repository, 0, len(members)+1)
+	ms := make([]interface{}, len(members))
+	for i, member := range members {
+		repos = append(repos, member)
+		ms[i] = member.Name
 	}
 	repos = append(repos, &domain.Repository{
 		ID: "repo-" + groupName, Name: groupName, Format: "apt",
@@ -61,6 +66,22 @@ func buildAptGroupEngine(t *testing.T, groupName string, memberNames ...string) 
 		aptH.ServeHTTP(c)
 	})
 	return r
+}
+
+// aptHostedMember is a member that holds its own packages. Only a proxy member
+// has an upstream, and only an upstream can fail — which is what the fail-open
+// tests are about.
+func aptHostedMember(name string) *domain.Repository {
+	return testutil.SimpleRepo(name, "apt")
+}
+
+// aptProxyMember points at remote: the upstream that answers, or fails.
+func aptProxyMember(name, remote string) *domain.Repository {
+	return &domain.Repository{
+		ID: "repo-" + name, Name: name, Format: "apt",
+		Type: domain.TypeProxy, Online: true,
+		ProxyConfig: map[string]any{"remote_url": remote},
+	}
 }
 
 func putDeb(t *testing.T, r *gin.Engine, repoName, filename string) {
@@ -110,7 +131,7 @@ func releaseChecksums(release, section string) map[string]string {
 // endpoints serve. Relaying one member's Release makes apt reject the repo with
 // a hash-sum mismatch, or silently miss the other members' architectures.
 func TestGroupMerge_AptReleaseDescribesTheMergedIndexes(t *testing.T) {
-	r := buildAptGroupEngine(t, "ag", "ad1", "ad2")
+	r := buildAptGroupEngine(t, "ag", aptHostedMember("ad1"), aptHostedMember("ad2"))
 	putDeb(t, r, "ad1", "curl_8.0.0_amd64.deb")
 	putDeb(t, r, "ad2", "vim_9.0_arm64.deb")
 
@@ -150,7 +171,7 @@ func TestGroupMerge_AptReleaseDescribesTheMergedIndexes(t *testing.T) {
 // InRelease is the same document; unsigned groups serve it plain, which is what
 // [trusted=yes] sources expect.
 func TestGroupMerge_AptInReleaseMatchesRelease(t *testing.T) {
-	r := buildAptGroupEngine(t, "ag2", "ae1", "ae2")
+	r := buildAptGroupEngine(t, "ag2", aptHostedMember("ae1"), aptHostedMember("ae2"))
 	putDeb(t, r, "ae1", "curl_8.0.0_amd64.deb")
 	putDeb(t, r, "ae2", "vim_9.0_arm64.deb")
 
@@ -162,7 +183,7 @@ func TestGroupMerge_AptInReleaseMatchesRelease(t *testing.T) {
 
 // A one-member group is that member: its Release must be the member's own.
 func TestGroupMerge_AptSingleMemberReleaseMatchesMember(t *testing.T) {
-	r := buildAptGroupEngine(t, "ag3", "af1")
+	r := buildAptGroupEngine(t, "ag3", aptHostedMember("af1"))
 	putDeb(t, r, "af1", "curl_8.0.0_amd64.deb")
 
 	direct := get(r, "/repository/af1/dists/stable/Release")
@@ -174,7 +195,7 @@ func TestGroupMerge_AptSingleMemberReleaseMatchesMember(t *testing.T) {
 // The gzip flavor the checksums cover has to be the same document, not a
 // separately merged one.
 func TestGroupMerge_AptPackagesGzUnzipsToPlain(t *testing.T) {
-	r := buildAptGroupEngine(t, "ag4", "ah1", "ah2")
+	r := buildAptGroupEngine(t, "ag4", aptHostedMember("ah1"), aptHostedMember("ah2"))
 	putDeb(t, r, "ah1", "curl_8.0.0_amd64.deb")
 	putDeb(t, r, "ah2", "wget_1.21_amd64.deb")
 

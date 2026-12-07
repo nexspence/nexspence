@@ -169,6 +169,10 @@ manifest push limit remains 4 MiB.
 - A member that does not answer within `memberAnswerTimeout` (15s) is abandoned and the group
   moves on: a mirror that hangs must not hold the group. The bound covers the member's *answer*,
   not the transfer that follows it, so a slow-but-working mirror is never cut off.
+- The **index** path keeps the same memory: a member that could not answer leaves a fault behind,
+  and a merged index that no member could serve answers a `502` naming that member and the reason,
+  not a `404` that claims the index does not exist. A member that answers `404` is an ordinary
+  absence and blames nothing.
 
 First-non-404 is right for content addressed by name or digest and **wrong for an aggregated
 listing**, where the first member shadows every later one. Formats whose index documents must be
@@ -177,13 +181,17 @@ combined implement one to three optional interfaces in `internal/formats/group_m
 | Interface | What it changes |
 | --- | --- |
 | `GroupIndexMerger` | the path is recognised as an index and member bodies are merged instead of first-wins |
-| `GroupIndexStrictMerger` | a member that answers non-2xx is **relayed** rather than skipped, so a listing is never quietly short |
+| `GroupIndexStrictMerger` | a format says what a member's failure means — where it answers that the failure is fatal, the member is **relayed** rather than skipped, so a listing is never quietly short; implementing the interface also makes a merge that cannot be completed an error instead of a degradation to one member's document |
 | `GroupIndexPaginator` | members are queried unpaginated and the *merged* document is paged — paging each member truncates its contribution and makes the entries past its cut unreachable by any later cursor |
 | `GroupIndexNameClaimer` | a per-package index that a hosted member answers with content is merged from the hosted members alone; proxy members are not asked, so a local name never reaches a public upstream (#642) |
 
 maven implements the first (merged `maven-metadata.xml`); the OCI handler implements all three for
 `tags/list`, `_catalog` and `referrers`. Maven, npm, PyPI, Go, NuGet and Terraform implement
 `GroupIndexNameClaimer` for their per-package indexes; repository-wide indexes are never claimed.
+
+apt and CRAN implement `GroupIndexStrictMerger` but answer that a member's failure is not fatal:
+an upstream archive or a mirror being down is an everyday event, and the group keeps serving
+what its remaining members hold (#848).
 
 **Blob store usage accounting**: `blob_stores.used_bytes` and the repository quota both count
 **stored bytes**, not asset rows. Several paths register more than one asset against one blob key

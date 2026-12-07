@@ -58,17 +58,21 @@ type GroupIndexDependentMerger interface {
 }
 
 // GroupIndexStrictMerger is optionally implemented alongside GroupIndexMerger by
-// formats whose merged index must never be served incomplete.
+// formats that need to say what a member's failure means.
 //
 // By default the group skips a member that answered non-2xx, so one down
 // upstream cannot take the whole group with it. For most indexes a short list is
 // a degraded but honest answer. For the OCI referrers index it is not: a client
 // reads a short list as "this image carries no signature", so silently dropping
 // a member that could not be consulted turns "I could not check" into a
-// statement about the subject. A format that says so here gets the opposite
-// default — the group relays the member's failure instead of merging around it,
-// and a merge that cannot be completed is an error rather than a degradation to
-// the first member's document.
+// statement about the subject.
+//
+// The two failures this interface speaks for are independent. A member's
+// failure is relayed instead of merged around only where the format says so in
+// GroupIndexMemberFailureIsFatal; implementing the interface at all is what
+// makes a merge that cannot be completed an error rather than a degradation to
+// the first member's document. A format that wants only the second one answers
+// the first with false — see CRAN, and apt.
 type GroupIndexStrictMerger interface {
 	// GroupIndexMemberFailureIsFatal reports whether a member's non-2xx answer
 	// on path means "I could not check" — which must fail the whole group —
