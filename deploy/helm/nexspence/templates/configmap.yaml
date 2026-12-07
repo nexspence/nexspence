@@ -28,6 +28,10 @@ data:
   NEXSPENCE_LOG_FORMAT: {{ .Values.config.logFormat | quote }}
   NEXSPENCE_AUTH_JWT_EXPIRY_HOURS: {{ .Values.config.jwtExpiryHours | quote }}
   NEXSPENCE_AUTH_ALLOW_INSECURE_DEFAULTS: {{ .Values.config.allowInsecureDefaults | quote }}
+  # Answer Basic auth on the artifact endpoints with an API token only, so a
+  # domain password is never verified there and never ends up in a
+  # ~/.m2/settings.xml, a .npmrc, a `docker login` or a CI secret (#851).
+  NEXSPENCE_AUTH_REQUIRE_API_TOKEN_FOR_BASIC_AUTH: {{ .Values.config.requireApiTokenForBasicAuth | quote }}
   NEXSPENCE_BOOTSTRAP_ENABLED: {{ .Values.config.bootstrapEnabled | quote }}
   {{- if .Values.config.bootstrapEnabled }}
   {{- if not .Values.config.adminExistingSecret }}

@@ -201,7 +201,7 @@ func TestAuthMiddleware_AfterRoleChange_RejectsOldToken(t *testing.T) {
 
 func buildOptionalAuthRouter(svc *service.UserService) *gin.Engine {
 	r := gin.New()
-	r.Use(handlers.OptionalAuth(svc, nil, nil, nil))
+	r.Use(handlers.OptionalAuth(svc, nil, nil, nil, false))
 	r.GET("/open", func(c *gin.Context) {
 		username, _ := c.Get("username")
 		c.JSON(http.StatusOK, gin.H{"user": username})
@@ -357,7 +357,7 @@ var _ = stringReader // used in Login tests above
 
 func buildDockerV2AuthRouter(svc *service.UserService) *gin.Engine {
 	r := gin.New()
-	h := handlers.DockerV2Auth(svc, nil, nil, nil)
+	h := handlers.DockerV2Auth(svc, nil, nil, nil, false)
 	r.GET("/v2/", h)
 	r.HEAD("/v2/", h)
 	return r
@@ -392,7 +392,7 @@ func TestDockerV2Auth_NoAuth_Returns401WithBearerAndBasicChallenge(t *testing.T)
 func TestDockerV2Auth_BearerRealmHonorsForwardedProto(t *testing.T) {
 	svc := newUserSvc()
 	r := gin.New()
-	r.GET("/v2/", handlers.DockerV2Auth(svc, nil, nil, nil))
+	r.GET("/v2/", handlers.DockerV2Auth(svc, nil, nil, nil, false))
 
 	// Behind a TLS-terminating proxy the realm must not point docker at a
 	// plaintext URL — the proxy says https, the realm says https.
@@ -547,7 +547,7 @@ func TestDockerToken_ScopedExchange_JWTKeepsScopes(t *testing.T) {
 	authSvc := auth.NewService(testSecret, 24, bcryptCostTest)
 
 	r := gin.New()
-	r.GET("/v2/token", handlers.DockerToken(authSvc, userSvc, tokenSvc, false, time.Hour, nil, nil))
+	r.GET("/v2/token", handlers.DockerToken(authSvc, userSvc, tokenSvc, false, time.Hour, nil, nil, false))
 
 	req := httptest.NewRequest(http.MethodGet, "/v2/token", nil)
 	req.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte("dev:"+raw)))

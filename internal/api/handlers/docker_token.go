@@ -59,6 +59,10 @@ type APITokenIssuer interface {
 // it (tid claim, exp capped at the token's expiry), so deleting the token
 // revokes the JWT instead of leaving it valid for jwt_expiry_hours (#566).
 //
+// requireAPIToken refuses a Basic credential that is not an API token instead
+// of verifying it: `docker login` posts the typed password here, and this is
+// the request that decides whether it is stored by the client (#851).
+//
 // Registered for GET and POST. containerd and BuildKit try the OAuth2 form
 // POST (grant_type=password) first and fall back to GET only on 404/405 —
 // serving the POST directly keeps their credentialed flows (Kubernetes
@@ -74,6 +78,7 @@ func DockerToken(
 	tokenTTL time.Duration,
 	guard *loginguard.Guard,
 	log logger.Logger,
+	requireAPIToken bool,
 ) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		respond := func(token string, err error, ttl time.Duration) {
@@ -124,6 +129,25 @@ func DockerToken(
 					issueForAPIToken(u, tok)
 					return
 				}
+				// A token was sent and the token was refused: expired,
+				// revoked or unknown. Saying "you need a token" would send a
+				// client that already has one looking in the wrong place.
+				if requireAPIToken {
+					logAuthEvent(log, "authentication failed: invalid API token", c, username)
+					c.Header("WWW-Authenticate", `Basic realm="Nexspence"`)
+					c.JSON(http.StatusUnauthorized, gin.H{"error": invalidTokenMessage})
+					return
+				}
+			}
+			// The token branch above is the only credential this surface
+			// accepts. Refusing the password here is what stops `docker login`
+			// from storing a domain password: the client is told what to use
+			// instead of getting a bare "invalid credentials" (#851).
+			if requireAPIToken {
+				logAuthEvent(log, "authentication refused: API token required", c, username)
+				c.Header("WWW-Authenticate", `Basic realm="Nexspence"`)
+				c.JSON(http.StatusUnauthorized, gin.H{"error": apiTokenRequiredMessage})
+				return
 			}
 			if wait := guard.RetryAfter(ctx, username); wait > 0 {
 				logAuthEvent(log, "authentication throttled", c, username, "retryAfter", wait)

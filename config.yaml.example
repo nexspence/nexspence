@@ -89,6 +89,14 @@ auth:
   password_min_length: 8
   bcrypt_cost: 12
   token_max_days: 180
+  # Answer HTTP Basic auth on the artifact endpoints (/repository/*, /v2/*) with
+  # an API token only. A real LDAP or local password is refused there (401)
+  # instead of verified, so it can never be written into a ~/.m2/settings.xml,
+  # a .npmrc, a `docker login` or a CI secret. The Web UI and the management
+  # API still take the real password — that is where the tokens are created
+  # and revoked. Off by default; override via env:
+  # NEXSPENCE_AUTH_REQUIRE_API_TOKEN_FOR_BASIC_AUTH
+  require_api_token_for_basic_auth: false
   # Token-bucket throttle per authenticated user, or per client address for
   # anonymous calls. On by default: without it /api/v1/login is an unmetered
   # guessing surface that also burns a bcrypt (cost 12) per attempt. Independent

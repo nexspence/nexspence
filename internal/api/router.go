@@ -559,7 +559,12 @@ func NewRouter(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, log 
 	// Browsing a public repository without signing in is what Nexus does, and
 	// what the web UI offers on top of this (#404). Writes, deletes and
 	// everything user-scoped stay on authed.
-	publicRead := r.Group("", handlers.OptionalAuth(userSvc, tokenSvc, loginGuard, log), rateLimitMW)
+	//
+	// The "Basic auth needs an API token" switch does not reach this group:
+	// these are management-API reads, not artifact requests, and the Web UI
+	// is where a user creates and revokes the tokens in the first place
+	// (#851).
+	publicRead := r.Group("", handlers.OptionalAuth(userSvc, tokenSvc, loginGuard, log, false), rateLimitMW)
 	{
 		authed.GET("/service/rest/v1/status", func(c *gin.Context) {
 			c.JSON(http.StatusOK, gin.H{"status": "ok"})
@@ -834,7 +839,12 @@ func NewRouter(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, log 
 	// ── Artifact protocol endpoints ───────────────────────────
 	// Route /repository/:repoName/* to the appropriate format handler.
 	// The format is looked up from the repository record in the DB.
-	repo := r.Group("/repository/:repoName", handlers.OptionalAuth(userSvc, tokenSvc, loginGuard, log), rateLimitMW, rbacMW)
+	//
+	// The artifact surfaces answer Basic auth only with an API token when the
+	// operator asks for it (auth.require_api_token_for_basic_auth): a domain
+	// password must never be written into a ~/.m2/settings.xml, a .npmrc, a
+	// `docker login` or a CI secret (#851).
+	repo := r.Group("/repository/:repoName", handlers.OptionalAuth(userSvc, tokenSvc, loginGuard, log, cfg.Auth.RequireAPITokenForBasicAuth), rateLimitMW, rbacMW)
 	{
 		repo.Any("/*path", serveRepository(repoRepo, rrRepo, groupHandler, formatRegistry))
 	}
@@ -858,12 +868,13 @@ func NewRouter(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, log 
 	// anonymous token there, and per-repo RBAC decides their reads exactly as
 	// before. A side effect: "token" is a reserved name on the /v2/ surface,
 	// like "repository" already is — validateNameForFormat refuses both.
-	dockerV2Root := handlers.DockerV2Auth(userSvc, tokenSvc, loginGuard, log)
+	dockerV2Root := handlers.DockerV2Auth(userSvc, tokenSvc, loginGuard, log, cfg.Auth.RequireAPITokenForBasicAuth)
 	public.GET("/v2/", dockerV2Root)
 	public.HEAD("/v2/", dockerV2Root)
 	dockerTokenH := handlers.DockerToken(
 		authSvc, userSvc, tokenSvc, cfg.Auth.AnonymousEnabled,
-		time.Duration(cfg.Auth.JWTExpiryHours)*time.Hour, loginGuard, log)
+		time.Duration(cfg.Auth.JWTExpiryHours)*time.Hour, loginGuard, log,
+		cfg.Auth.RequireAPITokenForBasicAuth)
 	public.GET("/v2/token", dockerTokenH)
 	public.POST("/v2/token", dockerTokenH) // containerd/BuildKit try the OAuth2 POST first
 	// Instance-level catalog (#261). A static route: without it the path fell
@@ -872,7 +883,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, log 
 	// maps /v2/_catalog to that repository's own catalog, which is the right
 	// scope for a host that IS one repository.
 	dockerCatalogH := []gin.HandlerFunc{
-		handlers.OptionalAuth(userSvc, tokenSvc, loginGuard, log),
+		handlers.OptionalAuth(userSvc, tokenSvc, loginGuard, log, cfg.Auth.RequireAPITokenForBasicAuth),
 		rateLimitMW,
 		handlers.DockerCatalog(repoRepo, rbacSvc, assetRepo),
 	}
@@ -880,13 +891,13 @@ func NewRouter(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, log 
 	r.HEAD("/v2/_catalog", dockerCatalogH...) // net/http drops the body for HEAD
 
 	dockerV2H := serveDockerV2(repoRepo, rrRepo, groupHandler, formatRegistry)
-	v2docker := r.Group("/v2/repository", handlers.OptionalAuth(userSvc, tokenSvc, loginGuard, log), rateLimitMW, handlers.RBACMiddleware(rbacSvc, repoRepo))
+	v2docker := r.Group("/v2/repository", handlers.OptionalAuth(userSvc, tokenSvc, loginGuard, log, cfg.Auth.RequireAPITokenForBasicAuth), rateLimitMW, handlers.RBACMiddleware(rbacSvc, repoRepo))
 	v2docker.Any("/:repoName/*dockerpath", dockerV2H)
 
 	// Short-path Docker: /v2/:repoName/* — no "repository/" segment required.
 	// Gin static segments take priority, so /v2/repository/:repoName/... still
 	// matches v2docker above; this group catches everything else under /v2/.
-	v2short := r.Group("/v2", handlers.OptionalAuth(userSvc, tokenSvc, loginGuard, log), rateLimitMW, handlers.RBACMiddleware(rbacSvc, repoRepo))
+	v2short := r.Group("/v2", handlers.OptionalAuth(userSvc, tokenSvc, loginGuard, log, cfg.Auth.RequireAPITokenForBasicAuth), rateLimitMW, handlers.RBACMiddleware(rbacSvc, repoRepo))
 	v2short.Any("/:repoName/*dockerpath", dockerV2H)
 
 	// ── Frontend static (production build) ────────────────────

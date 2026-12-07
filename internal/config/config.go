@@ -241,6 +241,16 @@ type AuthConfig struct {
 	RateLimitEnabled  bool    `mapstructure:"rate_limit_enabled"`
 	RateLimitRPS      float64 `mapstructure:"rate_limit_rps"`
 	RateLimitBurst    float64 `mapstructure:"rate_limit_burst"`
+
+	// RequireAPITokenForBasicAuth makes the artifact endpoints answer Basic
+	// auth only with an API token (nxs_*): a real LDAP or local password is
+	// refused there instead of verified, so it can never end up in a
+	// ~/.m2/settings.xml, a .npmrc, a `docker login` or a CI secret (#851).
+	// The Web UI and the management API keep taking the real password — that
+	// is where a user creates and revokes the tokens in the first place.
+	// Off by default: no existing deployment changes behavior.
+	RequireAPITokenForBasicAuth bool `mapstructure:"require_api_token_for_basic_auth"`
+
 	// AllowInsecureDefaults permits the server to start even when the shipped
 	// default JWT secret or admin password ("admin123") is in use. Intended for
 	// local dev / quick-start only; production must leave this false.
@@ -684,6 +694,7 @@ func Load(path string) (*Config, error) {
 	v.SetDefault("auth.password_min_length", 8)
 	v.SetDefault("auth.bcrypt_cost", 12)
 	v.SetDefault("auth.token_max_days", 90)
+	v.SetDefault("auth.require_api_token_for_basic_auth", false)
 	v.SetDefault("auth.rate_limit_enabled", true)
 	v.SetDefault("auth.rate_limit_rps", 50.0)
 	v.SetDefault("auth.rate_limit_burst", 100.0)
