@@ -3,6 +3,7 @@ package group_test
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -142,6 +144,160 @@ func TestGroupMerge_AptCompressedProxyIndexes(t *testing.T) {
 			assert.Equal(t, http.StatusOK, get(r, "/repository/aptproxy/dists/noble/Release.gpg").Code)
 		})
 	}
+}
+
+// A routing rule must judge the candidate paths too. The group asks a proxy
+// member for the plain path and, when that is absent, for the compressed
+// ones — so a rule that refuses the compressed path must be honored there as
+// well, or the group's own fallback would carry a path the rule forbids.
+func TestGroupMerge_AptCandidatesRespectTheRoutingRule(t *testing.T) {
+	var buf bytes.Buffer
+	gw := gzip.NewWriter(&buf)
+	_, _ = gw.Write([]byte(aptProxyPackages))
+	_ = gw.Close()
+	compressed := buf.Bytes()
+
+	var asked []string
+	var mu sync.Mutex
+	upstream := http.NewServeMux()
+	upstream.HandleFunc("/dists/noble/Release", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, "Origin: Ubuntu\nSuite: noble\nCodename: noble\nDate: Wed, 05 Aug 2026 11:00:00 UTC\nArchitectures: amd64\nComponents: main\nSHA256:\n %x %d main/binary-amd64/Packages.gz\n",
+			sha256.Sum256(compressed), len(compressed))
+	})
+	upstream.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		asked = append(asked, r.URL.Path)
+		mu.Unlock()
+		if strings.HasSuffix(r.URL.Path, ".gz") {
+			_, _ = w.Write(compressed)
+			return
+		}
+		http.NotFound(w, r)
+	})
+	srv := httptest.NewServer(upstream)
+	t.Cleanup(srv.Close)
+
+	ruleID := "rule-gz"
+	rule := &domain.RoutingRule{ID: ruleID, Name: ruleID, Mode: "BLOCK", Matchers: []string{`\.gz$`}}
+	rrRepo := testutil.NewRoutingRuleRepo()
+	require.NoError(t, rrRepo.Create(context.Background(), rule))
+
+	proxy := &domain.Repository{
+		ID: "repo-aptproxy", Name: "aptproxy", Format: "apt",
+		Type: domain.TypeProxy, Online: true,
+		ProxyConfig: map[string]any{"remote_url": srv.URL}, RoutingRuleID: &ruleID,
+	}
+	groupRepo := &domain.Repository{
+		ID: "repo-aptgroup", Name: "aptgroup", Format: "apt",
+		Type: domain.TypeGroup, Online: true,
+		FormatConfig: map[string]any{"member_names": []any{proxy.Name}},
+	}
+	repos := testutil.NewRepoRepo(proxy, groupRepo)
+	d := formats.Deps{
+		Repos: repos, Blobs: testutil.NewBlobStoreRepo(),
+		Components: testutil.NewComponentRepo(), Assets: testutil.NewAssetRepo(),
+		BlobStore: testutil.NewBlobStore(), BaseURL: "http://localhost:8080",
+		RoutingRules: rrRepo,
+	}
+	aptH := apt.New(d)
+	groupH := group.New(d, map[string]formats.FormatHandler{"apt": aptH})
+	r := gin.New()
+	r.Any("/repository/:repoName/*path", func(c *gin.Context) {
+		repo, _ := repos.Get(c.Request.Context(), c.Param("repoName"))
+		if repo != nil && repo.Type == domain.TypeGroup {
+			groupH.ServeHTTP(c)
+			return
+		}
+		aptH.ServeHTTP(c)
+	})
+
+	const index = "/dists/noble/main/binary-amd64/Packages"
+	plain := get(r, "/repository/aptgroup"+index)
+	require.Equal(t, http.StatusNotFound, plain.Code, plain.Body.String())
+	assert.NotContains(t, plain.Body.String(), aptProxyPackages,
+		"a rule that refuses the compressed path must keep the group from it")
+
+	mu.Lock()
+	defer mu.Unlock()
+	for _, p := range asked {
+		assert.NotContains(t, p, ".gz", "the refused candidate must never be requested upstream")
+	}
+}
+
+// The gzipped index the group serves must be the same document every time.
+// apt fetches the Release and the index separately and compares the checksum
+// in the Release against the bytes it downloaded, so a gzip stream that
+// carries a timestamp or an OS byte would make every apt update fail with a
+// hash mismatch — the Release would vouch for bytes the client never got.
+func TestGroupMerge_AptPackagesGzIsByteStableAcrossRequests(t *testing.T) {
+	var buf bytes.Buffer
+	gw := gzip.NewWriter(&buf)
+	_, _ = gw.Write([]byte(aptProxyPackages))
+	_ = gw.Close()
+	compressed := buf.Bytes()
+
+	upstream := http.NewServeMux()
+	upstream.HandleFunc("/dists/noble/Release", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, "Origin: Ubuntu\nSuite: noble\nCodename: noble\nDate: Wed, 05 Aug 2026 11:00:00 UTC\nArchitectures: amd64\nComponents: main\nSHA256:\n %x %d main/binary-amd64/Packages.gz\n",
+			sha256.Sum256(compressed), len(compressed))
+	})
+	upstream.HandleFunc("/dists/noble/main/binary-amd64/Packages.gz", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(compressed)
+	})
+	srv := httptest.NewServer(upstream)
+	t.Cleanup(srv.Close)
+
+	proxy := &domain.Repository{
+		ID: "repo-aptproxy", Name: "aptproxy", Format: "apt",
+		Type: domain.TypeProxy, Online: true,
+		ProxyConfig: map[string]any{"remote_url": srv.URL},
+	}
+	groupRepo := &domain.Repository{
+		ID: "repo-aptgroup", Name: "aptgroup", Format: "apt",
+		Type: domain.TypeGroup, Online: true,
+		FormatConfig: map[string]any{"member_names": []any{proxy.Name}},
+	}
+	repos := testutil.NewRepoRepo(proxy, groupRepo)
+	d := formats.Deps{
+		Repos: repos, Blobs: testutil.NewBlobStoreRepo(),
+		Components: testutil.NewComponentRepo(), Assets: testutil.NewAssetRepo(),
+		BlobStore: testutil.NewBlobStore(), BaseURL: "http://localhost:8080",
+	}
+	aptH := apt.New(d)
+	groupH := group.New(d, map[string]formats.FormatHandler{"apt": aptH})
+	r := gin.New()
+	r.Any("/repository/:repoName/*path", func(c *gin.Context) {
+		repo, _ := repos.Get(c.Request.Context(), c.Param("repoName"))
+		if repo != nil && repo.Type == domain.TypeGroup {
+			groupH.ServeHTTP(c)
+			return
+		}
+		aptH.ServeHTTP(c)
+	})
+
+	const gzPath = "/repository/aptgroup/dists/noble/main/binary-amd64/Packages.gz"
+	first := get(r, gzPath)
+	require.Equal(t, http.StatusOK, first.Code, first.Body.String())
+	second := get(r, gzPath)
+	require.Equal(t, http.StatusOK, second.Code, second.Body.String())
+	assert.Equal(t, first.Body.Bytes(), second.Body.Bytes(),
+		"the group must serve the same gzipped index on every request")
+
+	// The gzip header must not carry the time of the request. A stream stamped
+	// with the current second is byte-identical to itself within that second
+	// and different in the next one, so comparing two requests cannot catch
+	// it — the header is what says it.
+	require.GreaterOrEqual(t, len(first.Body.Bytes()), 10, "a gzip stream starts with a 10-byte header")
+	assert.Equal(t, []byte{0, 0, 0, 0}, first.Body.Bytes()[4:8],
+		"the gzip header must not carry a modification time: the index must be the same document every time")
+
+	// And the Release must vouch for exactly those bytes.
+	rel := get(r, "/repository/aptgroup/dists/noble/Release")
+	require.Equal(t, http.StatusOK, rel.Code, rel.Body.String())
+	sha := releaseChecksums(rel.Body.String(), "SHA256")
+	assert.Equal(t, fmt.Sprintf("%x %d", sha256.Sum256(first.Body.Bytes()), first.Body.Len()),
+		sha["main/binary-amd64/Packages.gz"],
+		"the Release checksum must match the bytes the group actually serves")
 }
 
 // The independent manifests include overlapping main indexes and disjoint
