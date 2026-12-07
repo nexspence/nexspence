@@ -135,6 +135,28 @@ func upstreamFailureOf(call *memberCall) (int, bool) {
 	return status, ok
 }
 
+// serveGroupLocal answers the resources a group owns itself: its own signing
+// key, its own detached signature, and the encodings it does not publish.
+//
+// They must not be forwarded to a member: a member's key signs that member's
+// index, not the group's union, and an encoding the group does not publish
+// must be a real miss rather than a 200 carrying incorrectly encoded bytes.
+//
+// It reports whether the request was answered here.
+func (h *Handler) serveGroupLocal(c *gin.Context, repoDef *domain.Repository,
+	rule *domain.RoutingRule, filePath string,
+) bool {
+	local, ok := h.formatRegistry[string(repoDef.Format)].(formats.GroupIndexLocalReader)
+	if !ok {
+		return false
+	}
+	if !formats.RuleAllows(rule, filePath) {
+		c.Status(http.StatusNotFound)
+		return true
+	}
+	return local.ServeGroupIndexLocal(c, repoDef, filePath)
+}
+
 func (h *Handler) serveGet(c *gin.Context) {
 	repoName := c.Param("repoName")
 	filePath := c.Param("path")
@@ -164,14 +186,8 @@ func (h *Handler) serveGet(c *gin.Context) {
 		}
 	}
 
-	if local, ok := h.formatRegistry[string(repoDef.Format)].(formats.GroupIndexLocalReader); ok {
-		if !formats.RuleAllows(rule, filePath) {
-			c.Status(http.StatusNotFound)
-			return
-		}
-		if local.ServeGroupIndexLocal(c, repoDef, filePath) {
-			return
-		}
+	if h.serveGroupLocal(c, repoDef, rule, filePath) {
+		return
 	}
 
 	// Index documents are merged across ALL members (member order = priority)
@@ -591,73 +607,106 @@ func (h *Handler) collectIndexParts(c *gin.Context, repoDef *domain.Repository, 
 				candidates = paths
 			}
 		}
-		for _, candidate := range candidates {
-			if !formats.RuleAllows(rule, candidate) ||
-				!formats.ProxyRuleAllows(ctx, h.deps.RoutingRules, memberRepo, http.MethodGet, candidate) {
-				continue
-			}
-			call := h.startMember(ctx, c, memberName, candidate, memberQuery, handler)
-			if !h.awaitAnswer(call) {
-				if strict != nil && strict.GroupIndexMemberFailureIsFatal(source, http.StatusBadGateway) {
-					return nil, nil, &memberFailure{member: memberName, rec: silentMember()}
-				}
-				break
-			}
-			<-call.done
+		body, found, failure := h.askMemberForIndex(c, repoDef, memberRepo, handler, source, memberQuery, candidates, normalize, strict, rule)
+		if failure != nil {
+			return nil, nil, failure
+		}
+		if !found {
+			// A real 404 on every candidate is an absent index even when the
+			// shared Release advertises it (e.g. architecture-split mirrors).
+			// Non-404 upstream failures were handled above, not as absence.
+			continue
+		}
+		parts = append(parts, formats.GroupIndexPart{Member: memberName, Body: body})
+		contributing = append(contributing, memberName)
+		if claimer != nil && memberRepo.Type == domain.TypeHosted && claimer.GroupIndexClaimsName(source, body) {
+			claimed = true
+		}
+	}
+	return parts, contributing, nil
+}
 
-			rec := call.rec
-			code := rec.Code
-			if code == 0 {
-				code = http.StatusOK
-			}
-			status := code
-			if upstreamStatus, ok := upstreamFailureOf(call); ok {
-				status = upstreamStatus
-			}
-			// Only absence permits trying another encoding. An authorization
-			// failure or a broken upstream must not trigger another request.
-			if status == http.StatusNotFound && normalize {
-				continue
-			}
-			if status < 200 || status > 299 {
-				if strict != nil && strict.GroupIndexMemberFailureIsFatal(source, status) {
-					// A proxy may represent an upstream error as a local 404.
-					// Planned indexes must report failure, not an absent path.
-					if _, planned := h.formatRegistry[string(repoDef.Format)].(formats.GroupIndexPlanner); planned && status != code {
-						rec = silentMember()
-						rec.Body = bytes.NewBufferString(fmt.Sprintf(`{"error":"upstream index request failed (HTTP %d)"}`, status))
-					}
-					return nil, nil, &memberFailure{member: memberName, rec: rec}
-				}
-				break
-			}
-			body := rec.Body.Bytes()
-			if normalize {
-				var err error
-				if truncatedMemberResponse(c, rec) {
-					err = fmt.Errorf("truncated index response")
-				} else {
-					body, err = variants.DecodeGroupIndexMember(candidate, body)
-				}
-				if err != nil {
-					failure := httptest.NewRecorder()
-					failure.Code = http.StatusBadGateway
-					failure.Body = bytes.NewBufferString(`{"error":"invalid or truncated member index"}`)
-					return nil, nil, &memberFailure{member: memberName, rec: failure}
-				}
-			}
-			parts = append(parts, formats.GroupIndexPart{Member: memberName, Body: body})
-			contributing = append(contributing, memberName)
-			if claimer != nil && memberRepo.Type == domain.TypeHosted && claimer.GroupIndexClaimsName(source, body) {
-				claimed = true
+// askMemberForIndex asks one member for the index at the given candidates and
+// returns the member's plain body.
+//
+// The candidates are the encodings the index may arrive in: a proxy member
+// whose upstream publishes only a compressed index answers 404 for the plain
+// path, so the next candidate is tried. Only absence permits the next try —
+// an authorization failure or a broken upstream must not trigger another
+// request, and it is reported as the failure it is.
+//
+// A nil body with a nil failure means the member has no such index: every
+// candidate answered 404. A non-nil failure is one the merger calls fatal, so
+// the group must not present a result merged around it.
+func (h *Handler) askMemberForIndex(c *gin.Context, repoDef *domain.Repository,
+	memberRepo *domain.Repository, handler formats.FormatHandler, source, memberQuery string,
+	candidates []string, normalize bool, strict formats.GroupIndexStrictMerger,
+	rule *domain.RoutingRule,
+) ([]byte, bool, *memberFailure) {
+	ctx := c.Request.Context()
+	memberName := memberRepo.Name
+	variants, _ := h.formatRegistry[string(repoDef.Format)].(formats.GroupIndexSourceVariants)
+
+	for _, candidate := range candidates {
+		if !formats.RuleAllows(rule, candidate) ||
+			!formats.ProxyRuleAllows(ctx, h.deps.RoutingRules, memberRepo, http.MethodGet, candidate) {
+			continue
+		}
+		call := h.startMember(ctx, c, memberName, candidate, memberQuery, handler)
+		if !h.awaitAnswer(call) {
+			if strict != nil && strict.GroupIndexMemberFailureIsFatal(source, http.StatusBadGateway) {
+				return nil, false, &memberFailure{member: memberName, rec: silentMember()}
 			}
 			break
 		}
-		// A real 404 on every candidate is an absent index even when the
-		// shared Release advertises it (e.g. architecture-split mirrors).
-		// Non-404 upstream failures were handled above, not as absence.
+		<-call.done
+
+		rec := call.rec
+		code := rec.Code
+		if code == 0 {
+			code = http.StatusOK
+		}
+		status := code
+		if upstreamStatus, ok := upstreamFailureOf(call); ok {
+			status = upstreamStatus
+		}
+		// Only absence permits trying another encoding. An authorization
+		// failure or a broken upstream must not trigger another request.
+		if status == http.StatusNotFound && normalize {
+			continue
+		}
+		if status < 200 || status > 299 {
+			if strict != nil && strict.GroupIndexMemberFailureIsFatal(source, status) {
+				// A proxy may represent an upstream error as a local 404.
+				// Planned indexes must report failure, not an absent path.
+				if _, planned := h.formatRegistry[string(repoDef.Format)].(formats.GroupIndexPlanner); planned && status != code {
+					rec = silentMember()
+					rec.Body = bytes.NewBufferString(fmt.Sprintf(`{"error":"upstream index request failed (HTTP %d)"}`, status))
+				}
+				return nil, false, &memberFailure{member: memberName, rec: rec}
+			}
+			break
+		}
+		body := rec.Body.Bytes()
+		if normalize {
+			var err error
+			if truncatedMemberResponse(c, rec) {
+				err = fmt.Errorf("truncated index response")
+			} else {
+				body, err = variants.DecodeGroupIndexMember(candidate, body)
+			}
+			if err != nil {
+				failure := httptest.NewRecorder()
+				failure.Code = http.StatusBadGateway
+				failure.Body = bytes.NewBufferString(`{"error":"invalid or truncated member index"}`)
+				return nil, false, &memberFailure{member: memberName, rec: failure}
+			}
+		}
+		// found is true even for an empty body: an index with no packages is a
+		// real index, and the group's Release must vouch for it.
+		return body, true, nil
 	}
-	return parts, contributing, nil
+	return nil, false, nil
 }
 
 // mergeIndexParts merges the collected member bodies. A format whose document

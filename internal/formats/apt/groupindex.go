@@ -169,6 +169,8 @@ func (h *Handler) GroupIndexMemberPlan(metadata []formats.GroupIndexPart) format
 	}
 }
 
+// GroupIndexMemberFailureIsFatal implements formats.GroupIndexStrictMerger.
+//
 // A failed upstream is not an empty index. An actual 404 is an ordinary
 // absent suite/path, even for shared metadata on architecture-split mirrors.
 func (h *Handler) GroupIndexMemberFailureIsFatal(_ string, status int) bool {
@@ -182,6 +184,10 @@ const (
 	maxGroupXzDictionary  = 64 << 20
 )
 
+// DecodeGroupIndexMember decodes a member's index into the plain document the
+// merger works on. A compressed member (an Ubuntu archive publishes Packages.xz
+// and Packages.gz but no plain Packages) is expanded here; a plain member is
+// taken as it is.
 func (h *Handler) DecodeGroupIndexMember(p string, body []byte) ([]byte, error) {
 	switch path.Base(p) {
 	case "Packages":
@@ -194,13 +200,13 @@ func (h *Handler) DecodeGroupIndexMember(p string, body []byte) ([]byte, error) 
 		if strings.HasSuffix(p, ".xz") {
 			xr, err := xz.NewReader(bytes.NewReader(body), maxGroupXzDictionary)
 			if err != nil {
-				return nil, fmt.Errorf("Packages.xz: %w", err)
+				return nil, fmt.Errorf("packages.xz: %w", err)
 			}
 			reader = xr
 		} else {
 			gr, err := gzip.NewReader(bytes.NewReader(body))
 			if err != nil {
-				return nil, fmt.Errorf("Packages.gz: %w", err)
+				return nil, fmt.Errorf("packages.gz: %w", err)
 			}
 			defer func() { _ = gr.Close() }()
 			reader = gr
@@ -241,6 +247,8 @@ func (h *Handler) ServeGroupIndexLocal(c *gin.Context, repo *domain.Repository, 
 	return false
 }
 
+// GroupIndexMergeFailureIsFatal implements formats.GroupIndexStrictMerger.
+//
 // Never fall back to a member's raw document after an APT merge fails: its
 // encoding, checksums or signature may not describe the group.
 func (h *Handler) GroupIndexMergeFailureIsFatal(_ string) bool { return true }

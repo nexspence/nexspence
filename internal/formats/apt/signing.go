@@ -98,7 +98,7 @@ func clearSign(repo *domain.Repository, body []byte) ([]byte, error) {
 	// when its base64 has no padding (T7071). RFC 9580 allows the footer
 	// for interoperability. Re-armor only the signature packet, preserving
 	// the signed text byte-for-byte. Do not add a footer to v6 signatures.
-	if entity.PrivateKey.PublicKey.Version == 4 {
+	if entity.PrivateKey.Version == 4 {
 		return clearSignatureWithChecksum(buf.Bytes())
 	}
 	// A trailing newline keeps the armor block well-formed for apt's parser.
