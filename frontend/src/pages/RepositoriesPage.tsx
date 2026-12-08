@@ -107,14 +107,16 @@ function proxySourceOf(repo: Repository, instanceProxy?: SystemProxyInfo): strin
   })
   if (custom) return 'custom'
   if (!instanceProxy) return ''
-  return instanceProxy.configured ? 'default' : 'direct'
+  // The name is the condition, not the outcome: with nothing configured on
+  // the instance the traffic may still go through the environment proxy.
+  return instanceProxy.configured ? 'default' : 'environment'
 }
 
 /** What each proxy source label stands for, shown as a tooltip on the cell. */
 const PROXY_SOURCE_TITLES: Record<string, string> = {
   custom: 'This repository has its own proxy settings',
   default: 'Uses the instance-wide proxy default',
-  direct: 'No instance-wide proxy URL is configured',
+  environment: 'No instance-wide proxy URL is configured — the environment variables decide',
 }
 
 /** The instance-wide proxy URLs as one line of text, for the repository form. */
@@ -1107,9 +1109,9 @@ function CreateRepoModal({ serverProxy, onClose, onCreated }: {
           <span className={styles.hint}>
             Route upstream fetches through an HTTP or SOCKS5 proxy. Leave blank to inherit the
             server default (proxy.http_proxy in config.yaml, or NEXSPENCE_PROXY_HTTP_PROXY).
-            HTTP_PROXY/HTTPS_PROXY/NO_PROXY apply only when no proxy URL is configured at all —
-            neither on the instance nor on the repository. A no_proxy list on its own is no
-            proxy: it routes nothing and switches that fallback off.
+            HTTP_PROXY/HTTPS_PROXY/NO_PROXY apply only when no proxy setting is configured at
+            all — neither on the instance nor on the repository. A no_proxy list on its own
+            is no proxy: it routes nothing and switches that fallback off.
           </span>
           {serverProxy && <ServerProxyDefault proxy={serverProxy} />}
           <div className={styles.formRow}>
@@ -1677,9 +1679,9 @@ function EditRepoModal({
             <span className={styles.hint}>
               Route upstream fetches through an HTTP or SOCKS5 proxy. Leave blank to inherit the
               server default (proxy.http_proxy in config.yaml, or NEXSPENCE_PROXY_HTTP_PROXY).
-              HTTP_PROXY/HTTPS_PROXY/NO_PROXY apply only when no proxy URL is configured at all —
-              neither on the instance nor on the repository. A no_proxy list on its own is no
-              proxy: it routes nothing and switches that fallback off.
+              HTTP_PROXY/HTTPS_PROXY/NO_PROXY apply only when no proxy setting is configured at
+              all — neither on the instance nor on the repository. A no_proxy list on its own
+              is no proxy: it routes nothing and switches that fallback off.
             </span>
             {serverProxy && <ServerProxyDefault proxy={serverProxy} />}
             <div className={styles.formRow}>

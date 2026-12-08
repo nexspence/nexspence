@@ -375,7 +375,7 @@ comes from:
 |---|---|
 | `custom` | the repository sets at least one proxy field of its own |
 | `default` | the repository sets none, and the instance has a proxy URL |
-| `direct` | the repository sets none, and the instance has no proxy URL |
+| `environment` | the repository sets none, and the instance has no proxy URL — the environment variables decide |
 
 The instance default is read-only: it is a configuration setting of the
 installation, not a per-repository one. The password is never shown and never

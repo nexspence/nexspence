@@ -137,17 +137,34 @@ describe('RepositoriesPage — proxy defaults and the Edited column', () => {
     expect(await screen.findByTestId('repo-proxy-source')).toHaveTextContent('default')
   })
 
-  it('marks a repository as direct when the instance has no proxy', async () => {
+  it('marks a repository as environment when the instance has no proxy', async () => {
     seedSystemInfo(noProxy)
     seedRepos([
       fixtures.repository({
-        id: 'r1', name: 'direct-repo', type: 'proxy',
+        id: 'r1', name: 'env-repo', type: 'proxy',
         proxyConfig: { remote_url: 'https://registry.npmjs.org/' },
       }),
     ])
     renderWithProviders(<RepositoriesPage />)
-    await screen.findByText('direct-repo')
-    expect(await screen.findByTestId('repo-proxy-source')).toHaveTextContent('direct')
+    await screen.findByText('env-repo')
+    expect(await screen.findByTestId('repo-proxy-source')).toHaveTextContent('environment')
+  })
+
+  it('names the condition in the tooltip of the environment label', async () => {
+    // The label says which source decides, not how the connection comes out:
+    // with no proxy URL on the instance the environment decides, and the
+    // traffic may still go through a proxy there.
+    seedSystemInfo(noProxy)
+    seedRepos([
+      fixtures.repository({
+        id: 'r1', name: 'env-repo', type: 'proxy',
+        proxyConfig: { remote_url: 'https://registry.npmjs.org/' },
+      }),
+    ])
+    renderWithProviders(<RepositoriesPage />)
+    await screen.findByText('env-repo')
+    expect(await screen.findByTestId('repo-proxy-source')).toHaveAttribute(
+      'title', 'No instance-wide proxy URL is configured — the environment variables decide')
   })
 
   it('does not count a blank proxy override as a custom setting', async () => {
