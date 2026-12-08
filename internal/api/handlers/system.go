@@ -36,6 +36,23 @@ type SystemInfo struct {
 	Version string            `json:"version"`
 	Product string            `json:"product"`
 	Storage SystemStorageInfo `json:"storage"`
+	Proxy   SystemProxyInfo   `json:"proxy"`
+}
+
+// SystemProxyInfo is the instance-wide outbound proxy that every proxy
+// repository inherits unless it sets its own proxy_config. The password is
+// reported as a boolean marker only — the same "<key>_set" rule the
+// per-repository proxy_config follows — so the secret never reaches a client.
+type SystemProxyInfo struct {
+	HTTPProxy   string `json:"http_proxy"`
+	HTTPSProxy  string `json:"https_proxy"`
+	SOCKS5Proxy string `json:"socks5_proxy"`
+	NoProxy     string `json:"no_proxy"`
+	Username    string `json:"username"`
+	PasswordSet bool   `json:"password_set"`
+	// Configured tells the UI whether an explicit instance-wide proxy exists;
+	// without one the repositories fall back to a direct connection.
+	Configured bool `json:"configured"`
 }
 
 // ProductVersion is GET /api/v1/version.
@@ -116,7 +133,24 @@ func (h *SystemHandler) Info(c *gin.Context) {
 			DefaultType: defaultType,
 			Local:       SystemLocalStorageInfo{BasePath: basePath},
 		},
+		Proxy: h.proxyInfo(),
 	})
+}
+
+// proxyInfo reports the effective instance-wide outbound proxy. The URL
+// fields are trimmed the same way repoproxy.SetGlobalProxy trims them, so the
+// UI shows the value that is actually applied and not the raw config string.
+func (h *SystemHandler) proxyInfo() SystemProxyInfo {
+	p := SystemProxyInfo{
+		HTTPProxy:   strings.TrimSpace(h.cfg.Proxy.HTTPProxy),
+		HTTPSProxy:  strings.TrimSpace(h.cfg.Proxy.HTTPSProxy),
+		SOCKS5Proxy: strings.TrimSpace(h.cfg.Proxy.SOCKS5Proxy),
+		NoProxy:     strings.TrimSpace(h.cfg.Proxy.NoProxy),
+		Username:    h.cfg.Proxy.Username,
+		PasswordSet: h.cfg.Proxy.Password != "",
+	}
+	p.Configured = p.HTTPProxy != "" || p.HTTPSProxy != "" || p.SOCKS5Proxy != "" || p.NoProxy != ""
+	return p
 }
 
 // Version handles GET /api/v1/version.

@@ -427,6 +427,69 @@ func TestSystem_Version_IsPublicAndCarriesNoStorageFields(t *testing.T) {
 	assert.NotContains(t, body, "default_type")
 }
 
+// The instance-wide outbound proxy is the default every proxy repository
+// inherits unless it sets its own proxy_config, so an admin needs to see
+// which proxy the instance uses and whether one is configured at all. The
+// password is never returned — only the "<key>_set" marker, the same rule the
+// per-repository proxy_config follows.
+func TestSystem_Info_ReportsInstanceProxyDefault(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Proxy.HTTPProxy = "http://proxy.internal:3128"
+	cfg.Proxy.Username = "svc-proxy"
+	cfg.Proxy.Password = "s3cr3t-proxy-pass"
+	h := handlers.NewSystemHandler(cfg, newUnreachablePool(t), nil, nil).WithVersion("1.2.3")
+	r := gin.New()
+	r.GET("/api/v1/system/info", h.Info)
+
+	rec := do(t, r, http.MethodGet, "/api/v1/system/info", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var got handlers.SystemInfo
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	assert.True(t, got.Proxy.Configured)
+	assert.Equal(t, "http://proxy.internal:3128", got.Proxy.HTTPProxy)
+	assert.Empty(t, got.Proxy.HTTPSProxy)
+	assert.Empty(t, got.Proxy.SOCKS5Proxy)
+	assert.Empty(t, got.Proxy.NoProxy)
+	assert.Equal(t, "svc-proxy", got.Proxy.Username)
+	assert.True(t, got.Proxy.PasswordSet)
+
+	// The password itself must not appear anywhere in the response body, and
+	// the proxy section must carry exactly the documented keys — a stray
+	// "password" key would leak the secret the moment someone adds it.
+	body := rec.Body.String()
+	assert.NotContains(t, body, "s3cr3t-proxy-pass")
+	var raw struct {
+		Proxy map[string]any `json:"proxy"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &raw))
+	assert.ElementsMatch(t,
+		[]string{"http_proxy", "https_proxy", "socks5_proxy", "no_proxy", "username", "password_set", "configured"},
+		slices.Collect(maps.Keys(raw.Proxy)))
+}
+
+// Without any instance-wide proxy the UI must be able to say "direct
+// connection" instead of showing an empty URL as if it were a default.
+func TestSystem_Info_EmptyInstanceProxyDefaultIsNotConfigured(t *testing.T) {
+	cfg := &config.Config{}
+	h := handlers.NewSystemHandler(cfg, newUnreachablePool(t), nil, nil).WithVersion("1.2.3")
+	r := gin.New()
+	r.GET("/api/v1/system/info", h.Info)
+
+	rec := do(t, r, http.MethodGet, "/api/v1/system/info", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var got handlers.SystemInfo
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	assert.False(t, got.Proxy.Configured)
+	assert.Empty(t, got.Proxy.HTTPProxy)
+	assert.Empty(t, got.Proxy.HTTPSProxy)
+	assert.Empty(t, got.Proxy.SOCKS5Proxy)
+	assert.Empty(t, got.Proxy.NoProxy)
+	assert.Empty(t, got.Proxy.Username)
+	assert.False(t, got.Proxy.PasswordSet)
+}
+
 // assertErr is a tiny error helper to avoid importing errors in many spots.
 func assertErr(msg string) error { return &simpleErr{msg} }
 

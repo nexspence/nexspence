@@ -1436,6 +1436,19 @@ paths:
                       heapAlloc:   { type: integer }
                       heapSys:     { type: integer }
                       numGC:       { type: integer }
+                  proxy:
+                    type: object
+                    description: >-
+                      Instance-wide outbound proxy. The password is never
+                      returned; password_set says whether one is configured.
+                    properties:
+                      http_proxy:   { type: string }
+                      https_proxy:  { type: string }
+                      socks5_proxy: { type: string }
+                      no_proxy:     { type: string }
+                      username:     { type: string }
+                      password_set: { type: boolean }
+                      configured:   { type: boolean }
 
   /api/v1/system/config:
     get:

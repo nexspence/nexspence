@@ -219,6 +219,22 @@ terraform:
 # Larger values increase memory use per concurrent metadata request.
 # Env override: NEXSPENCE_PROXY_MAX_REWRITTEN_METADATA_BYTES=134217728 (128 MiB).
 proxy:
+  # Instance-wide outbound proxy. Every proxy repository that sets no proxy
+  # fields of its own fetches its upstream through it. The overlay is per key:
+  # a repository that sets only http_proxy still inherits no_proxy from here.
+  # HTTP_PROXY/HTTPS_PROXY/NO_PROXY are the fallback and apply only when no
+  # proxy is configured at all — neither here nor on the repository.
+  # Env override: NEXSPENCE_PROXY_HTTP_PROXY, NEXSPENCE_PROXY_HTTPS_PROXY,
+  # NEXSPENCE_PROXY_SOCKS5_PROXY, NEXSPENCE_PROXY_NO_PROXY.
+  http_proxy: ""
+  https_proxy: ""
+  socks5_proxy: ""
+  no_proxy: ""
+  # Credentials for the instance-wide proxy above. The password is never
+  # returned by the API — only a password_set marker.
+  # Env override: NEXSPENCE_PROXY_USERNAME, NEXSPENCE_PROXY_PASSWORD.
+  username: ""
+  password: ""
   # TCP connections per upstream host and transport; HTTP/2 multiplexes streams.
   # 0 means default (64), not unlimited; negative values are rejected.
   max_conns_per_host: 64
