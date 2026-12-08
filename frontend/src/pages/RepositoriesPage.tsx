@@ -2,7 +2,8 @@ import { useState } from 'react'
 import * as React from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { Database, Download, Plus, Trash2, RefreshCw, Settings2, Power, Terminal } from 'lucide-react'
+import { Database, Download, Plus, Trash2, RefreshCw, Settings2, Power, Terminal, Columns3 } from 'lucide-react'
+import { format, isToday } from 'date-fns'
 import { nexusApi, nexspenceApi, apiClient, apiErrorMessage, BlobStoreMigration, startBlobStoreMigration, getBlobStoreMigration, cancelBlobStoreMigration, RoutingRule } from '@/api/client'
 import { useAuthStore } from '@/store/authStore'
 import styles from './RepositoriesPage.module.css'
@@ -26,6 +27,25 @@ interface Repository {
   routingRuleId?: string | null
   proxyConfig?: Record<string, unknown> | null
   formatConfig?: Record<string, unknown> | null
+  updatedAt?: string
+}
+
+/** The instance-wide outbound proxy, as reported by GET /api/v1/system/info. */
+interface SystemProxyInfo {
+  http_proxy: string
+  https_proxy: string
+  socks5_proxy: string
+  no_proxy: string
+  username: string
+  password_set: boolean
+  configured: boolean
+}
+
+interface SystemInfo {
+  version: string
+  product: string
+  storage: { default_type: string; local: { base_path: string } }
+  proxy: SystemProxyInfo
 }
 
 /**
@@ -39,6 +59,96 @@ const routable = (type: string) => type === 'group' || type === 'proxy'
 function cfgString(cfg: Record<string, unknown> | null | undefined, key: string): string {
   const v = cfg?.[key]
   return typeof v === 'string' ? v : ''
+}
+
+/**
+ * Key the optional-column choice is stored under. It is the same pattern the
+ * sidebar uses for its collapsed state — a UI preference that belongs to the
+ * browser, not to the server.
+ */
+const HIDDEN_COLUMNS_KEY = 'nexspence-repos-hidden-columns'
+
+/** The columns an admin may switch off; all of them are visible by default. */
+const OPTIONAL_COLUMNS = [
+  { id: 'edited', label: 'Edited' },
+  { id: 'proxySource', label: 'Proxy source' },
+] as const
+
+/** Per-repo proxy settings that override the instance-wide default. */
+const PROXY_OVERRIDE_KEYS = [
+  'http_proxy', 'https_proxy', 'socks5_proxy', 'no_proxy', 'proxy_username', 'proxy_password_set',
+]
+
+/**
+ * The edit timestamp reads as a time on the day it happened and as a date
+ * before that — in the timezone of the browser that shows it.
+ */
+function formatEdited(iso?: string): string {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return '—'
+  return isToday(d) ? format(d, 'HH:mm') : format(d, 'yyyy-MM-dd')
+}
+
+/**
+ * Where a repository's outbound proxy comes from: its own settings, the
+ * instance-wide default, a direct connection, or — with neither a proxy URL
+ * nor a bypass list on the instance — the environment fallback. Empty when the
+ * repository is not a proxy or when the instance default is unknown — a viewer
+ * never learns it, because the endpoint that reports it is admin-only.
+ */
+function proxySourceOf(repo: Repository, instanceProxy?: SystemProxyInfo): string {
+  if (repo.type !== 'proxy') return ''
+  const custom = PROXY_OVERRIDE_KEYS.some(key => {
+    const v = repo.proxyConfig?.[key]
+    // The server trims the overlay values, so a field of blanks inherits the
+    // instance default there — it must not count as an override here.
+    return v === true || (typeof v === 'string' && v.trim() !== '')
+  })
+  if (custom) return 'custom'
+  if (!instanceProxy) return ''
+  if (instanceProxy.configured) return 'default'
+  // A bypass list routes nothing, but the instance installs it, so it
+  // switches the environment fallback off and the traffic goes out directly.
+  if (instanceProxy.no_proxy && instanceProxy.no_proxy.trim() !== '') return 'direct'
+  // The environment label names the source, not the outcome: with neither a
+  // proxy URL nor a bypass list on the instance the traffic may still go
+  // through the environment proxy.
+  return 'environment'
+}
+
+/** What each proxy source label stands for, shown as a tooltip on the cell. */
+const PROXY_SOURCE_TITLES: Record<string, string> = {
+  custom: 'This repository has its own proxy settings',
+  default: 'Uses the instance-wide proxy default',
+  direct: 'No instance-wide proxy URL is configured, but a no_proxy bypass list is — the bypass list switches the environment fallback off, so the traffic goes out directly',
+  environment: 'No instance-wide proxy URL and no no_proxy bypass list are configured — the environment variables decide',
+}
+
+/** The instance-wide proxy URLs as one line of text, for the repository form. */
+function serverProxySummary(proxy: SystemProxyInfo): string {
+  return [proxy.http_proxy, proxy.https_proxy, proxy.socks5_proxy].filter(Boolean).join(', ')
+}
+
+/**
+ * The instance-wide default as the form shows it. The bypass list is printed
+ * on its own line: it says what a proxy would skip, not that one exists.
+ */
+function ServerProxyDefault({ proxy }: { proxy: SystemProxyInfo }) {
+  return (
+    <>
+      <span className={styles.hint} data-testid="server-proxy-default">
+        {proxy.configured
+          ? `Server default: ${serverProxySummary(proxy)}`
+          : 'Server default: none (no proxy URL configured)'}
+      </span>
+      {proxy.no_proxy && (
+        <span className={styles.hint} data-testid="server-proxy-no-proxy">
+          {`no_proxy: ${proxy.no_proxy}`}
+        </span>
+      )}
+    </>
+  )
 }
 
 /** Ordered member repository names of a group repo. */
@@ -114,6 +224,66 @@ export default function RepositoriesPage() {
   // error in; without this banner it failed silently and the row just stayed
   // as it was (#682).
   const [actionError, setActionError] = useState('')
+  // Which optional columns the admin switched off. Stored in the browser,
+  // because it is a preference of the screen, not of the installation.
+  const [hiddenColumns, setHiddenColumns] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(HIDDEN_COLUMNS_KEY)
+      const parsed = raw ? JSON.parse(raw) : []
+      return Array.isArray(parsed) ? parsed.filter(c => typeof c === 'string') : []
+    } catch {
+      return []
+    }
+  })
+  const [columnsOpen, setColumnsOpen] = useState(false)
+  const columnsRef = React.useRef<HTMLDivElement>(null)
+
+  const showEdited = !hiddenColumns.includes('edited')
+  const showProxySource = !hiddenColumns.includes('proxySource')
+
+  // The row grid and the list header share this template — otherwise the
+  // columns of the two drift apart as soon as one of them is switched off.
+  const listColumns = [
+    '8px', '100px', '1fr', '110px',
+    ...(showEdited ? ['90px'] : []),
+    ...(showProxySource ? ['100px'] : []),
+    '80px', 'auto',
+  ].join(' ')
+
+  React.useEffect(() => {
+    if (!columnsOpen) return
+    const onDown = (e: MouseEvent) => {
+      if (columnsRef.current && !columnsRef.current.contains(e.target as Node)) setColumnsOpen(false)
+    }
+    document.addEventListener('mousedown', onDown)
+    return () => document.removeEventListener('mousedown', onDown)
+  }, [columnsOpen])
+
+  function toggleColumn(id: string) {
+    const next = hiddenColumns.includes(id)
+      ? hiddenColumns.filter(c => c !== id)
+      : [...hiddenColumns, id]
+    setHiddenColumns(next)
+    // The write is a side effect: it stays out of the state updater, which
+    // React may call twice, and it survives a browser that refuses storage.
+    try {
+      localStorage.setItem(HIDDEN_COLUMNS_KEY, JSON.stringify(next))
+    } catch {
+      // The column choice is a convenience — losing it beats breaking the page.
+    }
+  }
+
+  // The instance-wide proxy default is admin-only, so a viewer must not even
+  // ask for it, and must not read it either: the query key is shared with the
+  // admin page, so a cache entry left by an earlier admin session would
+  // otherwise reach this page. A failed request leaves the form without a
+  // default line instead of breaking the page.
+  const { data: systemInfo } = useQuery<SystemInfo>({
+    queryKey: ['systemInfo'],
+    queryFn: () => nexspenceApi.getSystemInfo().then(r => r.data),
+    enabled: isAdmin,
+  })
+  const serverProxy = isAdmin ? systemInfo?.proxy : undefined
 
   const { data: repos = [], isLoading, isError, error, refetch } = useQuery<Repository[]>({
     queryKey: ['repositories', formatFilter],
@@ -217,6 +387,32 @@ export default function RepositoriesPage() {
           onChange={setFormatFilter}
           style={{ minWidth: 140, flexShrink: 0 }}
         />
+        {isAdmin && (
+          <div ref={columnsRef} style={{ position: 'relative', flexShrink: 0 }}>
+            <HoloButton
+              icon={<Columns3 size={15} />}
+              onClick={() => setColumnsOpen(o => !o)}
+              aria-label="Columns"
+              aria-expanded={columnsOpen}
+            >
+              Columns
+            </HoloButton>
+            {columnsOpen && (
+              <div role="group" aria-label="Visible columns" className={styles.columnsMenu}>
+                {OPTIONAL_COLUMNS.map(col => (
+                  <label key={col.id} className={styles.columnsItem}>
+                    <input
+                      type="checkbox"
+                      checked={!hiddenColumns.includes(col.id)}
+                      onChange={() => toggleColumn(col.id)}
+                    />
+                    {col.label}
+                  </label>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {actionError && (
@@ -261,12 +457,25 @@ export default function RepositoriesPage() {
           <p>No repositories match</p>
         </div>
       ) : (
-        <div className={styles.list}>
+        <div className={styles.list} style={{ '--cols': listColumns } as React.CSSProperties}>
+          <div className={styles.head} data-testid="repo-list-head">
+            <span />
+            <span className={styles.headCell}>Format</span>
+            <span className={styles.headCell}>Repository</span>
+            <span className={styles.headCell}>Type</span>
+            {showEdited && <span className={styles.headCell} style={{ textAlign: 'right' }}>Edited</span>}
+            {showProxySource && <span className={styles.headCell}>Proxy source</span>}
+            <span className={styles.headCell} style={{ textAlign: 'right' }}>Quota</span>
+            <span />
+          </div>
           {filtered.map(repo => (
             <RepoRow
               key={repo.id}
               repo={repo}
               isAdmin={isAdmin}
+              showEdited={showEdited}
+              showProxySource={showProxySource}
+              serverProxy={serverProxy}
               storeName={repo.blobStoreId ? storeNameById.get(repo.blobStoreId) : undefined}
               migrating={activeMigrations.has(repo.name)}
               onClick={() => navigate(`/browse?repo=${encodeURIComponent(repo.name)}`)}
@@ -299,6 +508,7 @@ export default function RepositoriesPage() {
 
       {showCreate && (
         <CreateRepoModal
+          serverProxy={serverProxy}
           onClose={() => setShowCreate(false)}
           onCreated={() => {
             setShowCreate(false)
@@ -313,6 +523,7 @@ export default function RepositoriesPage() {
         <EditRepoModal
           key={editRepo.id}
           repo={editRepo}
+          serverProxy={serverProxy}
           onClose={() => setEditRepo(null)}
           onSetMeUp={() => { setSetupRepo(editRepo); setEditRepo(null) }}
           onSaved={() => {
@@ -344,10 +555,13 @@ function formatBytes(bytes: number): string {
 }
 
 function RepoRow({
-  repo, isAdmin, storeName, migrating, onClick, onEdit, onSetMeUp, onDelete, onToggleOnline, onExport,
+  repo, isAdmin, showEdited, showProxySource, serverProxy, storeName, migrating, onClick, onEdit, onSetMeUp, onDelete, onToggleOnline, onExport,
 }: {
   repo: Repository
   isAdmin: boolean
+  showEdited: boolean
+  showProxySource: boolean
+  serverProxy?: SystemProxyInfo
   storeName?: string
   migrating?: boolean
   onClick?: () => void
@@ -365,9 +579,10 @@ function RepoRow({
     enabled: signedIn,
   })
   const pct = quota?.percentUsed ?? null
+  const proxySource = proxySourceOf(repo, serverProxy)
 
   return (
-    <div className={styles.row} onClick={onClick} tabIndex={0} onKeyDown={(e) => {
+    <div className={styles.row} data-testid="repo-row" onClick={onClick} tabIndex={0} onKeyDown={(e) => {
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault()
         onClick?.()
@@ -406,19 +621,38 @@ function RepoRow({
           </Truncated>
         )}
       </div>
-      <HoloPill tone={repo.type === 'hosted' ? 'success' : repo.type === 'proxy' ? 'default' : 'warn'}>
-        {TYPE_LABELS[repo.type] ?? repo.type}
-      </HoloPill>
-      {migrating && (
-        <span style={{
-          fontSize: 10,
-          padding: '1px 6px',
-          borderRadius: 10,
-          background: 'rgba(59,130,246,0.15)',
-          border: '1px solid rgba(59,130,246,0.3)',
-          color: 'var(--holo-c-blue-400)',
-        }}>
-          ⟳ migrating
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <HoloPill tone={repo.type === 'hosted' ? 'success' : repo.type === 'proxy' ? 'default' : 'warn'}>
+          {TYPE_LABELS[repo.type] ?? repo.type}
+        </HoloPill>
+        {migrating && (
+          <span style={{
+            fontSize: 10,
+            padding: '1px 6px',
+            borderRadius: 10,
+            background: 'rgba(59,130,246,0.15)',
+            border: '1px solid rgba(59,130,246,0.3)',
+            color: 'var(--holo-c-blue-400)',
+          }}>
+            ⟳ migrating
+          </span>
+        )}
+      </div>
+      {showEdited && (
+        <span
+          data-testid="repo-edited"
+          style={{ fontSize: 11, color: 'var(--holo-text-faint)', fontFamily: 'ui-monospace,monospace', textAlign: 'right' as const }}
+        >
+          {formatEdited(repo.updatedAt)}
+        </span>
+      )}
+      {showProxySource && (
+        <span
+          data-testid="repo-proxy-source"
+          title={PROXY_SOURCE_TITLES[proxySource]}
+          style={{ fontSize: 11, color: 'var(--holo-text-faint)', fontFamily: 'ui-monospace,monospace' }}
+        >
+          {proxySource}
         </span>
       )}
       <div>
@@ -620,7 +854,8 @@ function PullBlockField({ repoType, value, onChange }: {
   )
 }
 
-function CreateRepoModal({ onClose, onCreated }: {
+function CreateRepoModal({ serverProxy, onClose, onCreated }: {
+  serverProxy?: SystemProxyInfo
   onClose: () => void
   onCreated: () => void
 }) {
@@ -878,9 +1113,15 @@ function CreateRepoModal({ onClose, onCreated }: {
         <details className={styles.formRow}>
           <summary style={{ cursor: 'pointer', ...LABEL_STYLE }}>Outbound proxy (optional)</summary>
           <span className={styles.hint}>
-            Route upstream fetches through an HTTP or SOCKS5 proxy. Leave blank to use the
-            server default (HTTP_PROXY/HTTPS_PROXY/NO_PROXY environment).
+            Route upstream fetches through an HTTP or SOCKS5 proxy. Leave blank to inherit the
+            server default (proxy.http_proxy in config.yaml, or NEXSPENCE_PROXY_HTTP_PROXY).
+            HTTP_PROXY/HTTPS_PROXY/NO_PROXY apply only when the instance sets no proxy URL and
+            no no_proxy — instance credentials alone do not switch the fallback off — and the
+            repository sets no proxy field of its own: a URL, a bypass list or credentials. A
+            no_proxy list on its own is no proxy: it routes nothing and switches that fallback
+            off, so the traffic goes out directly.
           </span>
+          {serverProxy && <ServerProxyDefault proxy={serverProxy} />}
           <div className={styles.formRow}>
             <label style={LABEL_STYLE}>HTTP proxy</label>
             <HoloInput
@@ -1072,6 +1313,7 @@ function CreateRepoModal({ onClose, onCreated }: {
 
 function EditRepoModal({
   repo,
+  serverProxy,
   onClose,
   onSaved,
   onSetMeUp,
@@ -1079,6 +1321,7 @@ function EditRepoModal({
   onMigrationEnded,
 }: {
   repo: Repository
+  serverProxy?: SystemProxyInfo
   onClose: () => void
   onSaved: () => void
   onSetMeUp?: () => void
@@ -1442,9 +1685,15 @@ function EditRepoModal({
           <details className={styles.formRow}>
             <summary style={{ cursor: 'pointer', ...LABEL_STYLE }}>Outbound proxy (optional)</summary>
             <span className={styles.hint}>
-              Route upstream fetches through an HTTP or SOCKS5 proxy. Leave blank to use the
-              server default (HTTP_PROXY/HTTPS_PROXY/NO_PROXY environment).
+              Route upstream fetches through an HTTP or SOCKS5 proxy. Leave blank to inherit the
+              server default (proxy.http_proxy in config.yaml, or NEXSPENCE_PROXY_HTTP_PROXY).
+              HTTP_PROXY/HTTPS_PROXY/NO_PROXY apply only when the instance sets no proxy URL and
+              no no_proxy — instance credentials alone do not switch the fallback off — and the
+              repository sets no proxy field of its own: a URL, a bypass list or credentials. A
+              no_proxy list on its own is no proxy: it routes nothing and switches that fallback
+              off, so the traffic goes out directly.
             </span>
+            {serverProxy && <ServerProxyDefault proxy={serverProxy} />}
             <div className={styles.formRow}>
               <label style={LABEL_STYLE}>HTTP proxy</label>
               <HoloInput

@@ -427,6 +427,147 @@ func TestSystem_Version_IsPublicAndCarriesNoStorageFields(t *testing.T) {
 	assert.NotContains(t, body, "default_type")
 }
 
+// The instance-wide outbound proxy is the default every proxy repository
+// inherits unless it sets its own proxy_config, so an admin needs to see
+// which proxy the instance uses and whether one is configured at all. The
+// password is never returned — only the "<key>_set" marker, the same rule the
+// per-repository proxy_config follows.
+func TestSystem_Info_ReportsInstanceProxyDefault(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Proxy.HTTPProxy = "http://proxy.internal:3128"
+	cfg.Proxy.Username = "svc-proxy"
+	cfg.Proxy.Password = "s3cr3t-proxy-pass"
+	h := handlers.NewSystemHandler(cfg, newUnreachablePool(t), nil, nil).WithVersion("1.2.3")
+	r := gin.New()
+	r.GET("/api/v1/system/info", h.Info)
+
+	rec := do(t, r, http.MethodGet, "/api/v1/system/info", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var got handlers.SystemInfo
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	assert.True(t, got.Proxy.Configured)
+	assert.Equal(t, "http://proxy.internal:3128", got.Proxy.HTTPProxy)
+	assert.Empty(t, got.Proxy.HTTPSProxy)
+	assert.Empty(t, got.Proxy.SOCKS5Proxy)
+	assert.Empty(t, got.Proxy.NoProxy)
+	assert.Equal(t, "svc-proxy", got.Proxy.Username)
+	assert.True(t, got.Proxy.PasswordSet)
+
+	// The password itself must not appear anywhere in the response body, and
+	// the proxy section must carry exactly the documented keys — a stray
+	// "password" key would leak the secret the moment someone adds it.
+	body := rec.Body.String()
+	assert.NotContains(t, body, "s3cr3t-proxy-pass")
+	var raw struct {
+		Proxy map[string]any `json:"proxy"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &raw))
+	assert.ElementsMatch(t,
+		[]string{"http_proxy", "https_proxy", "socks5_proxy", "no_proxy", "username", "password_set", "configured"},
+		slices.Collect(maps.Keys(raw.Proxy)))
+}
+
+// The trimming is load-bearing: repoproxy.SetGlobalProxy trims the same four
+// fields before it stores the default, so the value the API reports has to be
+// the value the server applies.
+func TestSystem_Info_TrimsInstanceProxyDefault(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Proxy.HTTPProxy = "  http://proxy.internal:3128  "
+	cfg.Proxy.NoProxy = "\tinternal.example.com\n"
+	h := handlers.NewSystemHandler(cfg, newUnreachablePool(t), nil, nil).WithVersion("1.2.3")
+	r := gin.New()
+	r.GET("/api/v1/system/info", h.Info)
+
+	rec := do(t, r, http.MethodGet, "/api/v1/system/info", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var got handlers.SystemInfo
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	assert.Equal(t, "http://proxy.internal:3128", got.Proxy.HTTPProxy)
+	assert.Equal(t, "internal.example.com", got.Proxy.NoProxy)
+	assert.True(t, got.Proxy.Configured)
+}
+
+// A field of blanks is no field: the server stores an empty default for it,
+// so the API must not call it a configured proxy either.
+func TestSystem_Info_BlankInstanceProxyURLIsNotConfigured(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Proxy.HTTPProxy = "   "
+	h := handlers.NewSystemHandler(cfg, newUnreachablePool(t), nil, nil).WithVersion("1.2.3")
+	r := gin.New()
+	r.GET("/api/v1/system/info", h.Info)
+
+	rec := do(t, r, http.MethodGet, "/api/v1/system/info", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var got handlers.SystemInfo
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	assert.False(t, got.Proxy.Configured)
+	assert.Empty(t, got.Proxy.HTTPProxy)
+}
+
+// no_proxy is a bypass list, not a proxy: on its own it routes nothing, so
+// the instance has no proxy URL at all.
+func TestSystem_Info_NoProxyAloneIsNotAConfiguredProxy(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Proxy.NoProxy = "internal.example.com"
+	h := handlers.NewSystemHandler(cfg, newUnreachablePool(t), nil, nil).WithVersion("1.2.3")
+	r := gin.New()
+	r.GET("/api/v1/system/info", h.Info)
+
+	rec := do(t, r, http.MethodGet, "/api/v1/system/info", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var got handlers.SystemInfo
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	assert.False(t, got.Proxy.Configured)
+	// The bypass list is still reported — it says what a proxy would skip.
+	assert.Equal(t, "internal.example.com", got.Proxy.NoProxy)
+}
+
+// Credentials without a proxy URL are never applied to a request, so
+// reporting them next to "configured: false" would contradict the payload.
+func TestSystem_Info_CredentialsAreReportedOnlyWithAProxyURL(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Proxy.Username = "svc-proxy"
+	cfg.Proxy.Password = "s3cr3t-proxy-pass"
+	h := handlers.NewSystemHandler(cfg, newUnreachablePool(t), nil, nil).WithVersion("1.2.3")
+	r := gin.New()
+	r.GET("/api/v1/system/info", h.Info)
+
+	rec := do(t, r, http.MethodGet, "/api/v1/system/info", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var got handlers.SystemInfo
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	assert.False(t, got.Proxy.Configured)
+	assert.Empty(t, got.Proxy.Username)
+	assert.False(t, got.Proxy.PasswordSet)
+}
+
+// Without any instance-wide proxy the UI must be able to say that no proxy
+// URL is configured instead of showing an empty URL as if it were a default.
+func TestSystem_Info_EmptyInstanceProxyDefaultIsNotConfigured(t *testing.T) {
+	cfg := &config.Config{}
+	h := handlers.NewSystemHandler(cfg, newUnreachablePool(t), nil, nil).WithVersion("1.2.3")
+	r := gin.New()
+	r.GET("/api/v1/system/info", h.Info)
+
+	rec := do(t, r, http.MethodGet, "/api/v1/system/info", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var got handlers.SystemInfo
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	assert.False(t, got.Proxy.Configured)
+	assert.Empty(t, got.Proxy.HTTPProxy)
+	assert.Empty(t, got.Proxy.HTTPSProxy)
+	assert.Empty(t, got.Proxy.SOCKS5Proxy)
+	assert.Empty(t, got.Proxy.NoProxy)
+	assert.Empty(t, got.Proxy.Username)
+	assert.False(t, got.Proxy.PasswordSet)
+}
+
 // assertErr is a tiny error helper to avoid importing errors in many spots.
 func assertErr(msg string) error { return &simpleErr{msg} }
 

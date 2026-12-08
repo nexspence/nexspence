@@ -280,12 +280,27 @@ func configureUpstreamProxy(cfg *config.Config, log logger.Logger) error {
 		log.Error("configure upstream limits", "error", err)
 		return fmt.Errorf("configure upstream limits: %w", err)
 	}
-	if p := cfg.Proxy; p.HTTPProxy != "" || p.HTTPSProxy != "" || p.SOCKS5Proxy != "" || p.NoProxy != "" {
-		repoproxy.SetGlobalProxy(p.HTTPProxy, p.HTTPSProxy, p.SOCKS5Proxy, p.NoProxy, p.Username, p.Password)
-		log.Info("outbound proxy configured for upstream fetches",
-			"http", p.HTTPProxy != "", "https", p.HTTPSProxy != "", "socks5", p.SOCKS5Proxy != "")
-	}
+	installInstanceProxy(cfg.Proxy, log)
 	return nil
+}
+
+// installInstanceProxy installs the server-wide outbound proxy default. The
+// routing fields are compared after the trim that the rest of the stack
+// applies to them, so a field of nothing but blanks configures nothing: the
+// credentials are neither trimmed nor dropped, and a proxy client built from
+// them alone resolves to no proxy — the traffic would go out directly with
+// the environment fallback silently switched off.
+func installInstanceProxy(p config.ProxyConfig, log logger.Logger) {
+	httpProxy := strings.TrimSpace(p.HTTPProxy)
+	httpsProxy := strings.TrimSpace(p.HTTPSProxy)
+	socks5Proxy := strings.TrimSpace(p.SOCKS5Proxy)
+	noProxy := strings.TrimSpace(p.NoProxy)
+	if httpProxy == "" && httpsProxy == "" && socks5Proxy == "" && noProxy == "" {
+		return
+	}
+	repoproxy.SetGlobalProxy(p.HTTPProxy, p.HTTPSProxy, p.SOCKS5Proxy, p.NoProxy, p.Username, p.Password)
+	log.Info("outbound proxy configured for upstream fetches",
+		"http", httpProxy != "", "https", httpsProxy != "", "socks5", socks5Proxy != "")
 }
 
 // warnUnknownKeys logs every config key and NEXSPENCE_* variable the server

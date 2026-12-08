@@ -55,23 +55,76 @@
   outline-offset: -2px;
 }
 
+.columnsMenu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--holo-surface-float);
+  border: 1px solid rgba(124, 92, 255, 0.35);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+}
+
+.columnsItem {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--holo-text);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.columnsItem input[type='checkbox'] {
+  accent-color: var(--holo-c-blue);
+  width: 14px;
+  height: 14px;
+}
+
 .list {
   display: flex;
   flex-direction: column;
   gap: 4px;
 }
 
-.row {
+/* The optional columns (Edited, Proxy source) come and go, so the grid
+   template is handed in as a variable — the header uses the very same one,
+   or the two would drift apart as soon as a column is switched off. */
+.row,
+.head {
   display: grid;
-  grid-template-columns: 8px 100px 1fr 110px 80px auto;
+  grid-template-columns: var(--cols, 8px 100px 1fr 110px 90px 100px 80px auto);
   align-items: center;
   gap: 14px;
+}
+
+.row {
   padding: 11px 16px;
   background: var(--holo-surface-float);
   border: 1px solid rgba(124, 92, 255, 0.2);
   border-radius: 10px;
   cursor: pointer;
   transition: border-color 0.15s, background 0.15s;
+}
+
+.head {
+  /* 17px, not 16px: the row carries a 1px border, so its content starts one
+     pixel further right — without this the header sits off by a pixel. */
+  padding: 0 17px 2px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+  text-transform: uppercase;
+  color: var(--holo-text-faint);
+}
+
+.headCell {
+  white-space: nowrap;
 }
 
 .row:hover {
@@ -165,5 +218,11 @@
 @media (max-width: 768px) {
   .row {
     grid-template-columns: 1fr;
+  }
+
+  /* The rows stack on a narrow screen, so a header row of columns would
+     only take space without lining up with anything. */
+  .head {
+    display: none;
   }
 }
