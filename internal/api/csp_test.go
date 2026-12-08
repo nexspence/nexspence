@@ -48,29 +48,48 @@ func TestCSP_ServedOnTheUI(t *testing.T) {
 		"inline script is the thing being prevented")
 }
 
+// sandboxPolicy is the policy artifact paths must carry. It is written out
+// here rather than read from the production constant: a test that asserts a
+// constant against itself proves nothing — and the constant is exactly what a
+// future edit ("restore script support for docs sites") would change.
+const sandboxPolicy = "sandbox allow-downloads allow-modals"
+
 // Artifact paths serve content users uploaded — including raw repositories used
 // to host documentation sites, which legitimately carry their own scripts and
 // styles. They are NOT exempt from CSP either: a page served there shares the
 // UI's origin and could reach the JWT in localStorage. Instead it carries the
-// sandbox policy, which makes the page an opaque origin — rendered, but inert.
+// sandbox policy — the whole policy, not a directive of it: a sandbox that also
+// allows scripts and the same origin is no boundary at all, and that is the
+// combination this test has to refuse.
 func TestCSP_ArtifactPathsCarrySandboxPolicy(t *testing.T) {
 	for _, path := range []string{
 		"/repository/raw-docs/index.html",
 		"/v2/myimage/manifests/latest",
 	} {
 		got := headerFor(t, DefaultCSP, path)
-		assert.Contains(t, got, "sandbox", "path %s", path)
-		assert.NotContains(t, got, "default-src", "path %s", path)
+		assert.Equal(t, sandboxPolicy, got, "path %s", path)
+		assert.NotContains(t, got, "allow-scripts", "path %s", path)
+		assert.NotContains(t, got, "allow-same-origin", "path %s", path)
+		assert.Contains(t, got, "allow-downloads", "path %s", path)
+		assert.Contains(t, got, "allow-modals", "path %s", path)
 	}
 }
 
 // The sandbox is the structural isolation boundary, not part of the
 // configurable UI policy: an operator who sets CSP "off" for the UI still
-// gets it on artifact paths.
+// gets it on artifact paths — and gets the same one.
 func TestCSP_ArtifactPathsCarrySandboxPolicy_EvenWhenUIPolicyOff(t *testing.T) {
-	got := headerFor(t, "", "/repository/raw-docs/index.html")
-	assert.Contains(t, got, "sandbox")
-	assert.NotContains(t, got, "default-src")
+	for _, path := range []string{
+		"/repository/raw-docs/index.html",
+		"/v2/myimage/manifests/latest",
+	} {
+		got := headerFor(t, "", path)
+		assert.Equal(t, sandboxPolicy, got, "path %s", path)
+		assert.NotContains(t, got, "allow-scripts", "path %s", path)
+		assert.NotContains(t, got, "allow-same-origin", "path %s", path)
+		assert.Contains(t, got, "allow-downloads", "path %s", path)
+		assert.Contains(t, got, "allow-modals", "path %s", path)
+	}
 }
 
 // An operator hosting the UI behind something with its own policy, or needing a

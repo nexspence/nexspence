@@ -121,9 +121,16 @@ const DefaultCSP = "default-src 'self'; " +
 // 'self') would break a shipped feature. Leaving these paths without any
 // policy would be worse: they share the UI's origin, so a page served there
 // with a script, a form, or a top-level redirect could reach the JWT in
-// localStorage. The sandbox policy keeps such sites rendering — inert, with an
-// opaque origin and no access to the host page's storage or cookies — while
-// making script-driven token theft structurally impossible. allow-downloads is
+// localStorage.
+//
+// Two layers keep that out, and this is the second one. The documents that
+// can run scripts are forced to download by a per-asset Content-Disposition
+// (the raw handler), so they are never rendered at all; what the sandbox
+// still covers are the paths that keep being served inline — an upstream
+// proxy listing, a repository tree page. Without allow-scripts and
+// allow-same-origin the sandbox is a real boundary: such a document gets an
+// opaque origin and no access to the host page's storage or cookies, which
+// makes script-driven token theft structurally impossible. allow-downloads is
 // needed for artifact downloads; allow-modals keeps alert/confirm/prompt
 // usable in rendered documents. ("/v2/" is OCI registry API traffic, which
 // carries no UI at all, but it serves blobs and manifests from user repos and

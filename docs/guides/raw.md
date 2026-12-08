@@ -123,6 +123,12 @@ ETag:              "717bae503ae6108953042113e8bb6284b71a2c1c73665b7cc9cc06711dbe
 `HEAD` answers `200` with the same headers and a `Content-Length`, without the
 body.
 
+An HTML or SVG asset is **not** rendered in the browser: it is served as a
+download (`Content-Disposition: attachment`), because an uploaded document
+must not run on the site's origin. Every path under `/repository/` also
+carries a `Content-Security-Policy: sandbox` header, so a document that is
+served inline cannot reach the session token in the UI's `localStorage`.
+
 To remove a file:
 
 ```bash
