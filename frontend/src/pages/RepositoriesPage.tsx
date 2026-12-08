@@ -92,10 +92,10 @@ function formatEdited(iso?: string): string {
 
 /**
  * Where a repository's outbound proxy comes from: its own settings, the
- * instance-wide default, or — with no proxy URL on the instance — the
- * environment fallback. Empty when the repository is not a proxy or when the
- * instance default is unknown — a viewer never learns it, because the
- * endpoint that reports it is admin-only.
+ * instance-wide default, a direct connection, or — with neither a proxy URL
+ * nor a bypass list on the instance — the environment fallback. Empty when the
+ * repository is not a proxy or when the instance default is unknown — a viewer
+ * never learns it, because the endpoint that reports it is admin-only.
  */
 function proxySourceOf(repo: Repository, instanceProxy?: SystemProxyInfo): string {
   if (repo.type !== 'proxy') return ''
@@ -107,16 +107,21 @@ function proxySourceOf(repo: Repository, instanceProxy?: SystemProxyInfo): strin
   })
   if (custom) return 'custom'
   if (!instanceProxy) return ''
-  // The name is the condition, not the outcome: with nothing configured on
-  // the instance the traffic may still go through the environment proxy.
-  return instanceProxy.configured ? 'default' : 'environment'
+  // The name is the condition, not the outcome: with no proxy URL on the
+  // instance the traffic may still go through the environment proxy.
+  if (instanceProxy.configured) return 'default'
+  // A bypass list routes nothing, but the instance installs it, so it
+  // switches the environment fallback off and the traffic goes out directly.
+  if (instanceProxy.no_proxy && instanceProxy.no_proxy.trim() !== '') return 'direct'
+  return 'environment'
 }
 
 /** What each proxy source label stands for, shown as a tooltip on the cell. */
 const PROXY_SOURCE_TITLES: Record<string, string> = {
   custom: 'This repository has its own proxy settings',
   default: 'Uses the instance-wide proxy default',
-  environment: 'No instance-wide proxy URL is configured — the environment variables decide',
+  direct: 'No instance-wide proxy URL is configured, but a no_proxy bypass list is — the bypass list switches the environment fallback off, so the traffic goes out directly',
+  environment: 'No instance-wide proxy URL and no no_proxy bypass list are configured — the environment variables decide',
 }
 
 /** The instance-wide proxy URLs as one line of text, for the repository form. */
@@ -1109,9 +1114,11 @@ function CreateRepoModal({ serverProxy, onClose, onCreated }: {
           <span className={styles.hint}>
             Route upstream fetches through an HTTP or SOCKS5 proxy. Leave blank to inherit the
             server default (proxy.http_proxy in config.yaml, or NEXSPENCE_PROXY_HTTP_PROXY).
-            HTTP_PROXY/HTTPS_PROXY/NO_PROXY apply only when no proxy setting is configured at
-            all — neither on the instance nor on the repository. A no_proxy list on its own
-            is no proxy: it routes nothing and switches that fallback off.
+            HTTP_PROXY/HTTPS_PROXY/NO_PROXY apply only when the instance sets no proxy URL and
+            no no_proxy — instance credentials alone do not switch the fallback off — and the
+            repository sets no proxy field of its own: a URL, a bypass list or credentials. A
+            no_proxy list on its own is no proxy: it routes nothing and switches that fallback
+            off, so the traffic goes out directly.
           </span>
           {serverProxy && <ServerProxyDefault proxy={serverProxy} />}
           <div className={styles.formRow}>
@@ -1679,9 +1686,11 @@ function EditRepoModal({
             <span className={styles.hint}>
               Route upstream fetches through an HTTP or SOCKS5 proxy. Leave blank to inherit the
               server default (proxy.http_proxy in config.yaml, or NEXSPENCE_PROXY_HTTP_PROXY).
-              HTTP_PROXY/HTTPS_PROXY/NO_PROXY apply only when no proxy setting is configured at
-              all — neither on the instance nor on the repository. A no_proxy list on its own
-              is no proxy: it routes nothing and switches that fallback off.
+              HTTP_PROXY/HTTPS_PROXY/NO_PROXY apply only when the instance sets no proxy URL and
+              no no_proxy — instance credentials alone do not switch the fallback off — and the
+              repository sets no proxy field of its own: a URL, a bypass list or credentials. A
+              no_proxy list on its own is no proxy: it routes nothing and switches that fallback
+              off, so the traffic goes out directly.
             </span>
             {serverProxy && <ServerProxyDefault proxy={serverProxy} />}
             <div className={styles.formRow}>

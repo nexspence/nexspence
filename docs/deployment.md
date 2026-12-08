@@ -185,7 +185,7 @@ uses OSV.dev and works with nothing installed.
 | `auth.token_max_days` | `180` | Maximum lifetime for user API tokens (`nxs_*`) |
 | `auth.require_api_token_for_basic_auth` | `false` | Answer HTTP Basic auth on the artifact endpoints (`/repository/*`, `/v2/*`) with an API token only. A real LDAP or local password is refused there with a 401 that names the token prefix instead of being verified, so it can never end up in a `~/.m2/settings.xml`, a `.npmrc`, a `docker login` or a CI secret. The Web UI and the management API keep accepting the real password, because that is where a user creates and revokes the tokens. A client that sent a token which was refused (expired, revoked, unknown) gets a separate message — "invalid or expired token" — so a stale token is not mistaken for a missing one. The 401 reaches the client, but a CLI may rewrite it: the server log is the reliable channel. Env: `NEXSPENCE_AUTH_REQUIRE_API_TOKEN_FOR_BASIC_AUTH` |
 | `outbound.allowed_internal_cidrs` | `[]` | Internal ranges the SSRF guard may reach for proxy, webhook and replication targets. Empty refuses every loopback/private/link-local/CGNAT address. |
-| `proxy.http_proxy` / `proxy.https_proxy` / `proxy.socks5_proxy` / `proxy.no_proxy` | `""` | Instance-wide outbound proxy, used by every proxy repository that sets no proxy fields of its own. The overlay is per key. `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` are the fallback and apply only when no proxy setting is configured at all — a `no_proxy` bypass list alone already counts as a configured setting. See [Outbound proxy defaults](#outbound-proxy-defaults). |
+| `proxy.http_proxy` / `proxy.https_proxy` / `proxy.socks5_proxy` / `proxy.no_proxy` | `""` | Instance-wide outbound proxy, used by every proxy repository that sets no proxy fields of its own. The overlay is per key. `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` are the fallback and apply only when the instance sets no proxy URL and no `no_proxy` and the repository sets no proxy field of its own (a URL, a bypass list or credentials). See [Outbound proxy defaults](#outbound-proxy-defaults). |
 | `proxy.username` / `proxy.password` | `""` | Credentials for the instance-wide outbound proxy above. They apply only when a proxy URL is configured — without one they authenticate nothing, and the API does not report them. The password is never returned by the API — only a `password_set` marker. |
 | `auth.rate_limit_enabled` | `true` | Token-bucket throttle per user (per client address when anonymous). Turning it off leaves `/api/v1/login` unmetered. |
 | `auth.rate_limit_rps` / `auth.rate_limit_burst` | `50` / `100` | Sustained rate and burst for the above |
@@ -354,14 +354,14 @@ Environment overrides are `NEXSPENCE_PROXY_HTTP_PROXY`,
 The overlay is **per key**: a repository that sets only `http_proxy` still
 inherits `no_proxy` from the instance default, and a repository that sets
 nothing inherits all of it. `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` from the
-environment are the last fallback — they apply only when no proxy **setting**
-is configured at all, neither on the instance nor on the repository, and a
-`no_proxy` bypass list on its own already counts as a configured setting. Only
-then do the repositories use the client that reads those environment
-variables, so the traffic may still go through a proxy. `proxy.no_proxy` on
-its own is not a proxy: a bypass list routes nothing, and — being a configured
-setting — it switches that fallback off as well, so the traffic goes out
-directly.
+environment are the last fallback — they apply only when the instance sets no
+proxy URL and no `no_proxy` and the repository sets no proxy field of its own
+(a URL, a bypass list or credentials). Instance credentials alone do not switch
+the fallback off: without a proxy URL they authenticate nothing. Only then do
+the repositories use the client that reads those environment variables, so the
+traffic may still go through a proxy. `proxy.no_proxy` on its own is not a
+proxy: a bypass list routes nothing, and it switches that fallback off as
+well, so the traffic goes out directly.
 
 In the GUI (**Repositories → Outbound proxy**) an empty field means *inherit*:
 the fields stay empty on purpose, so the repository keeps following the
@@ -375,7 +375,8 @@ comes from:
 |---|---|
 | `custom` | the repository sets at least one proxy field of its own |
 | `default` | the repository sets none, and the instance has a proxy URL |
-| `environment` | the repository sets none, and the instance has no proxy URL — the environment variables decide |
+| `direct` | the repository sets none, and the instance has no proxy URL but a `no_proxy` bypass list — the bypass list switches the environment fallback off, so the traffic goes out directly |
+| `environment` | the repository sets none, and the instance has neither a proxy URL nor a `no_proxy` list — the environment variables decide |
 
 The instance default is read-only: it is a configuration setting of the
 installation, not a per-repository one. The password is never shown and never

@@ -222,10 +222,11 @@ proxy:
   # Instance-wide outbound proxy. Every proxy repository that sets no proxy
   # fields of its own fetches its upstream through it. The overlay is per key:
   # a repository that sets only http_proxy still inherits no_proxy from here.
-  # HTTP_PROXY/HTTPS_PROXY/NO_PROXY are the fallback and apply only when no
-  # proxy setting is configured at all — neither here nor on the repository.
-  # no_proxy on its own is no proxy: it routes nothing and switches that
-  # fallback off, so the traffic goes out directly.
+  # HTTP_PROXY/HTTPS_PROXY/NO_PROXY apply only when the instance sets no proxy
+  # URL and no no_proxy — instance credentials alone do not switch the fallback
+  # off — and the repository sets no proxy field of its own: a URL, a bypass
+  # list or credentials. A no_proxy list on its own is no proxy: it routes
+  # nothing and switches that fallback off, so the traffic goes out directly.
   # Env override: NEXSPENCE_PROXY_HTTP_PROXY, NEXSPENCE_PROXY_HTTPS_PROXY,
   # NEXSPENCE_PROXY_SOCKS5_PROXY, NEXSPENCE_PROXY_NO_PROXY.
   http_proxy: ""
