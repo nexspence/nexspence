@@ -107,12 +107,13 @@ function proxySourceOf(repo: Repository, instanceProxy?: SystemProxyInfo): strin
   })
   if (custom) return 'custom'
   if (!instanceProxy) return ''
-  // The name is the condition, not the outcome: with no proxy URL on the
-  // instance the traffic may still go through the environment proxy.
   if (instanceProxy.configured) return 'default'
   // A bypass list routes nothing, but the instance installs it, so it
   // switches the environment fallback off and the traffic goes out directly.
   if (instanceProxy.no_proxy && instanceProxy.no_proxy.trim() !== '') return 'direct'
+  // The environment label names the source, not the outcome: with neither a
+  // proxy URL nor a bypass list on the instance the traffic may still go
+  // through the environment proxy.
   return 'environment'
 }
 
