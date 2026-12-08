@@ -37,14 +37,26 @@ func clientForRepoWithoutProxy() *http.Client {
 	return repoproxy.ClientFor(&domain.Repository{})
 }
 
-// The environment variable that tells a re-executed test binary which
-// direction of the gate to run, and the marker that child prints to prove it
-// ran that direction at all.
+// The command-line flag that carries the direction a re-executed test binary
+// has to run, the test that binary runs, and the marker the child prints to
+// prove it ran that direction at all.
 const (
-	proxyGateCaseEnv   = "NEXSPENCE_TEST_PROXY_GATE_CASE"
+	proxyGateCaseFlag  = "proxy-gate-case"
+	proxyGateCaseChild = "TestProxyGateDirectionInChildProcess"
 	proxyGateCaseMark  = "NEXSPENCE_TEST_PROXY_GATE_CASE_RAN:"
-	proxyGateCaseTest  = "TestConfigureUpstreamProxy_InstanceProxyGate"
 	proxyGateCaseLimit = 2 * time.Minute
+)
+
+// proxyGateCaseName carries the direction the child process has to run. It
+// travels on the command line of that process and nowhere else: an
+// environment variable is inherited by every process of the session, so one
+// that a developer or a CI step exported once would reach the parent as well
+// and turn the parent into a child that verifies a single direction and
+// still reports success.
+var proxyGateCaseName = flag.String(
+	proxyGateCaseFlag,
+	"",
+	"the direction of the instance-proxy gate the child process has to run",
 )
 
 // proxyGateCase is one direction of the instance-proxy gate.
@@ -80,20 +92,24 @@ var proxyGateCases = []proxyGateCase{
 // The upstream connection limits are installed once per process, so a process
 // reaches the gate exactly once. Every direction therefore runs in a process
 // of its own: the parent re-executes this test binary with the direction to
-// run in the environment.
+// run on its command line.
+//
+// The parent and the child are two different tests, so the parent cannot
+// mistake itself for a child: no variable that reached the parent's
+// environment and no flag on its command line can take the directions away
+// from it.
 func TestConfigureUpstreamProxy_InstanceProxyGate(t *testing.T) {
-	if name := os.Getenv(proxyGateCaseEnv); name != "" {
-		runProxyGateCase(t, name)
-		fmt.Println(proxyGateCaseMark + name)
-		return
-	}
-
+	ran := 0
 	for _, tc := range proxyGateCases {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), proxyGateCaseLimit)
 			defer cancel()
 
-			args := []string{"-test.run=^" + proxyGateCaseTest + "$", "-test.v"}
+			args := []string{
+				"-test.run=^" + proxyGateCaseChild + "$",
+				"-test.v",
+				"-" + proxyGateCaseFlag + "=" + tc.name,
+			}
 			// The child reports its counters into the directory the parent
 			// uses, so the statements the gate covers stay part of the
 			// package coverage.
@@ -102,7 +118,8 @@ func TestConfigureUpstreamProxy_InstanceProxyGate(t *testing.T) {
 			}
 
 			cmd := exec.CommandContext(ctx, os.Args[0], args...)
-			cmd.Env = append(os.Environ(), proxyGateCaseEnv+"="+tc.name)
+			// The child inherits the environment unchanged: nothing about
+			// the gate travels through it.
 			out, err := cmd.CombinedOutput()
 			if err != nil {
 				t.Fatalf("the %q case failed in a fresh process: %v\n%s", tc.name, err, out)
@@ -113,7 +130,26 @@ func TestConfigureUpstreamProxy_InstanceProxyGate(t *testing.T) {
 				t.Fatalf("the %q case did not run in the fresh process:\n%s", tc.name, out)
 			}
 		})
+		ran++
 	}
+	// A parent that ran no direction at all would report success without
+	// having verified anything.
+	if ran == 0 {
+		t.Fatal("no direction of the instance-proxy gate ran")
+	}
+}
+
+// TestProxyGateDirectionInChildProcess runs one direction of the
+// instance-proxy gate in the process the parent spawned for it. The parent
+// process itself has nothing to run here: it only spawns the children that
+// verify the directions.
+func TestProxyGateDirectionInChildProcess(t *testing.T) {
+	name := *proxyGateCaseName
+	if name == "" {
+		t.Skip("the direction runs in the process the parent spawns")
+	}
+	runProxyGateCase(t, name)
+	fmt.Println(proxyGateCaseMark + name)
 }
 
 // coverageDir returns the directory the parent writes its coverage counters
