@@ -1107,7 +1107,9 @@ function CreateRepoModal({ serverProxy, onClose, onCreated }: {
           <span className={styles.hint}>
             Route upstream fetches through an HTTP or SOCKS5 proxy. Leave blank to inherit the
             server default (proxy.http_proxy in config.yaml, or NEXSPENCE_PROXY_HTTP_PROXY).
-            HTTP_PROXY/HTTPS_PROXY/NO_PROXY apply only when no proxy is configured at all.
+            HTTP_PROXY/HTTPS_PROXY/NO_PROXY apply only when no proxy URL is configured at all —
+            neither on the instance nor on the repository. A no_proxy list on its own is no
+            proxy: it routes nothing and switches that fallback off.
           </span>
           {serverProxy && <ServerProxyDefault proxy={serverProxy} />}
           <div className={styles.formRow}>
@@ -1675,7 +1677,9 @@ function EditRepoModal({
             <span className={styles.hint}>
               Route upstream fetches through an HTTP or SOCKS5 proxy. Leave blank to inherit the
               server default (proxy.http_proxy in config.yaml, or NEXSPENCE_PROXY_HTTP_PROXY).
-              HTTP_PROXY/HTTPS_PROXY/NO_PROXY apply only when no proxy is configured at all.
+              HTTP_PROXY/HTTPS_PROXY/NO_PROXY apply only when no proxy URL is configured at all —
+              neither on the instance nor on the repository. A no_proxy list on its own is no
+              proxy: it routes nothing and switches that fallback off.
             </span>
             {serverProxy && <ServerProxyDefault proxy={serverProxy} />}
             <div className={styles.formRow}>

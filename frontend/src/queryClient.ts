@@ -22,6 +22,10 @@ let currentUserId = useAuthStore.getState().user?.id ?? null
 useAuthStore.subscribe(state => {
   const nextUserId = state.user?.id ?? null
   if (nextUserId === currentUserId) return
+  // The first identity of a session is not a change of user: the store keeps
+  // only the token, so init() rehydrates the user on every page load. Clearing
+  // there would drop the cache — and refetch every query — on every load.
+  const isAnotherUser = currentUserId !== null
   currentUserId = nextUserId
-  queryClient.clear()
+  if (isAnotherUser) queryClient.clear()
 })

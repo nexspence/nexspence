@@ -3,7 +3,7 @@ import { screen } from '@testing-library/react'
 import { http, HttpResponse } from '@/test/msw/http'
 import { server } from '@/test/msw/server'
 import { fixtures } from '@/test/fixtures'
-import { renderWithProviders, seedAuthAsAdmin } from '@/test/renderUtils'
+import { renderWithProviders, seedAuthAsAdmin, seedAuthAsGuest } from '@/test/renderUtils'
 import { useAuthStore } from '@/store/authStore'
 import { queryClient } from './queryClient'
 import RepositoriesPage from './pages/RepositoriesPage'
@@ -11,6 +11,37 @@ import RepositoriesPage from './pages/RepositoriesPage'
 describe('the shared query cache', () => {
   beforeEach(() => {
     seedAuthAsAdmin()
+  })
+
+  it('keeps the cache for the first identity of the session and drops it for the next one', async () => {
+    // A page refresh: the token survives in localStorage, the user does not.
+    seedAuthAsGuest()
+    localStorage.setItem('nexspence_token', fixtures.loginResponse().token)
+    useAuthStore.setState({ token: fixtures.loginResponse().token, user: null })
+
+    queryClient.setQueryData(['systemInfo'], { proxy: { http_proxy: 'http://proxy.internal:3128' } })
+
+    // init() fills the user in from /api/v1/me on the first page load. That is
+    // the first identity of the session, not a change of user: the cache must
+    // survive it, or every query of every page is issued a second time.
+    await useAuthStore.getState().init()
+    expect(useAuthStore.getState().user?.id).toBe('user-1')
+    expect(queryClient.getQueryData(['systemInfo'])).toBeDefined()
+
+    // The next user of the same browser session must not read the data of the
+    // previous one: the instance-wide proxy is admin-only, and the cache is
+    // shared.
+    useAuthStore.setState({
+      token: 'other-token',
+      user: fixtures.user({ id: 'user-2', roles: [] }) as ReturnType<typeof fixtures.user>,
+    })
+    expect(queryClient.getQueryData(['systemInfo'])).toBeUndefined()
+
+    // Signing out is a change as well: the signed-out session must not keep
+    // the data of the user before it.
+    queryClient.setQueryData(['systemInfo'], { proxy: { http_proxy: 'http://proxy.internal:3128' } })
+    useAuthStore.setState({ token: null, user: null })
+    expect(queryClient.getQueryData(['systemInfo'])).toBeUndefined()
   })
 
   it('drops the data of the previous user when the identity changes', () => {

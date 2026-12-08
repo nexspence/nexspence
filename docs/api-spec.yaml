@@ -1439,9 +1439,13 @@ paths:
                     type: object
                     description: >-
                       Instance-wide outbound proxy. The password is never
-                      returned; password_set says whether one is configured.
-                      configured is true when a proxy URL is set — no_proxy is
-                      a bypass list and does not make a proxy of its own.
+                      returned; password_set says whether a password is
+                      configured and in use — the credentials are reported only
+                      while a proxy URL is in effect, so a stored password
+                      without a proxy URL is reported as not set, because it
+                      authenticates nothing. configured is true when a proxy
+                      URL is set — no_proxy is a bypass list and does not make
+                      a proxy of its own.
                     properties:
                       http_proxy:   { type: string }
                       https_proxy:  { type: string }
