@@ -465,6 +465,22 @@ Bitnami. The bundled database is now a first-party StatefulSet named
 PostgreSQL **16**; this is a two-major jump, so an in-place upgrade of
 `PGDATA` is impossible — use `pg_dump` / `pg_restore`.
 
+The database pods carry different labels than the Bitnami ones, so every
+selector you wrote yourself — NetworkPolicy, PodDisruptionBudget, backup
+CronJob, ServiceMonitor — now matches nothing and has to be updated:
+
+| Pod label | Bitnami | This chart |
+| --- | --- | --- |
+| `app.kubernetes.io/name` | `postgresql` | `nexspence-postgres` |
+| `app.kubernetes.io/component` | `primary` | `postgresql` |
+| `app.kubernetes.io/instance` | `{release}` | `{release}` |
+| `helm.sh/chart` | `postgresql-15.5.38` | not set on the pods |
+
+The chart renders a NetworkPolicy for the bundled database with the posture
+the Bitnami sub-chart had — ingress on 5432 from anywhere, egress
+unrestricted — so a namespace-wide default-deny keeps working. Set
+`postgresql.networkPolicy.enabled=false` to manage the policy yourself.
+
 A `helm upgrade` of an existing Bitnami install is **not** a valid
 migration path. Helm will not patch the old StatefulSet into the new one
 (the names differ on purpose, so the Bitnami PVC stays around to dump).
@@ -481,18 +497,31 @@ It also will not magically convert the data directory. Do this instead:
    Secret. Kubernetes keeps volumeClaimTemplates PVCs when the StatefulSet
    goes away, so `data-nexspence-postgresql-0` remains as a dump source.
 
-   While the Bitnami StatefulSet `nexspence-postgresql` still exists,
-   `helm upgrade` stops with an error instead of starting an empty database.
-   If you have already dumped and want to keep the old StatefulSet around for
-   now, add `--set postgresql.acknowledgeBitnamiMigration=true`. The check is
-   a cluster lookup: `helm template`, Argo CD and Flux never run it, so on
-   GitOps follow these steps by hand.
+   While the Bitnami StatefulSet still exists, `helm upgrade` stops with an
+   error instead of starting an empty database. Once you have dumped, re-run
+   the upgrade with `--set postgresql.acknowledgeBitnamiMigration=true`:
+   Helm then removes the old Bitnami StatefulSet and its Service, while the
+   PVC `data-nexspence-postgresql-0` is left behind and stays available as a
+   dump source. The check is a cluster lookup: `helm template`, Argo CD and
+   Flux never run it, so on GitOps follow these steps by hand.
+
+   The guard looks the legacy StatefulSet up under the names Bitnami would
+   have given it — `{release}-postgresql` and its `-primary`, `-replica` and
+   `-read` variants, each truncated to 63 characters. A legacy release
+   renamed through `postgresql.fullnameOverride` /
+   `postgresql.nameOverride` is not among them, because Helm's `lookup` can
+   only ask for one exact name: check such an installation by hand before
+   upgrading.
 
 3. Re-install this chart. The new StatefulSet is `nexspence-postgres`
    (PVC `data-nexspence-postgres-0`). If you previously set Bitnami values
    under `postgresql.primary.persistence`, move them to
    `postgresql.persistence` — the schema rejects the unsupported old keys so
-   a storage setting cannot be silently ignored.
+   a storage setting cannot be silently ignored. If you reuse the Bitnami
+   Secret, add `--set postgresql.auth.existingSecretPasswordKey=password`:
+   the legacy Secret keeps the *superuser* password under `postgres-password`
+   and the application user's password under `password`, and the application
+   connects as the application user.
 
 4. Restore into the new pod, then let the app start (or restart it if it
    already ran migrations against an empty cluster):

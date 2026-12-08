@@ -419,7 +419,10 @@ extraVolumeMounts: []
 #     - name: NEXSPENCE_LOG_LEVEL
 #       value: debug
 # A value set here wins over the same variable coming from the chart's own
-# ConfigMap, because Kubernetes reads `env` after `envFrom`.
+# ConfigMap, because Kubernetes reads `env` after `envFrom`. It also wins over
+# the variables the chart sets in `env:` itself — PGPASSWORD among them — so
+# an extraEnv entry named PGPASSWORD silently replaces the Secret-backed
+# password and makes the password-driven rollout a no-op.
 extraEnv: []
 
 # ── Bundled PostgreSQL (official image, single replica) ───────────────
@@ -456,6 +459,12 @@ postgresql:
     enabled: true
     size: 10Gi
     storageClass: ""
+  # -- NetworkPolicy for the bundled database. It ships the posture the former
+  # Bitnami sub-chart had — ingress on 5432 from anywhere, egress unrestricted
+  # — so an upgraded cluster keeps the network behaviour it had. Turn it off to
+  # manage the policy yourself.
+  networkPolicy:
+    enabled: true
   # Seconds the app initContainer waits for pg_isready before failing.
   initTimeoutSeconds: 120
   # Fast shutdown via preStop; should cover pg_ctl -m fast.

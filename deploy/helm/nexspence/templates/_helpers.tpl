@@ -78,6 +78,36 @@ app.kubernetes.io/component: postgresql
 {{- end }}
 
 {{/*
+StatefulSet names the former Bitnami sub-chart may have left behind, one per
+line.
+
+Bitnami named them through common.names.fullname, which returns the release
+name unchanged when it already contains the chart name, truncates to 63
+characters otherwise, and — under `architecture: replication` — renames them to
+{fullname}-primary and {fullname}-read. Appending "-postgresql" to the release
+name therefore misses the legacy StatefulSet in every one of those shapes, and
+a missed guard means the upgrade silently points the application at an empty
+database. The suffix is truncated as Bitnami truncates it, so a long release
+name still yields the name the cluster actually has.
+
+A legacy release renamed through `postgresql.fullnameOverride` /
+`postgresql.nameOverride` is not in this list: Helm's `lookup` can only ask
+for one exact name. The chart README tells the operator to check those by hand.
+*/}}
+{{- define "nexspence.postgresql.legacyStatefulSetNames" -}}
+{{- $fullname := .Release.Name -}}
+{{- if not (contains "postgresql" .Release.Name) -}}
+{{- $fullname = printf "%s-postgresql" .Release.Name -}}
+{{- end -}}
+{{- $fullname = $fullname | trunc 63 | trimSuffix "-" -}}
+{{- $names := list -}}
+{{- range $suffix := list "" "-primary" "-replica" "-read" -}}
+{{- $names = append $names (printf "%s%s" $fullname $suffix | trunc 63 | trimSuffix "-") -}}
+{{- end -}}
+{{- join "\n" $names -}}
+{{- end -}}
+
+{{/*
 Secret that holds the bundled Postgres password.
 */}}
 {{- define "nexspence.postgresql.secretName" -}}

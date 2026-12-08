@@ -10,6 +10,7 @@
         "image",
         "auth",
         "persistence",
+        "networkPolicy",
         "initTimeoutSeconds",
         "terminationGracePeriodSeconds",
         "podSecurityContext",
@@ -102,6 +103,18 @@
             },
             "storageClass": {
               "type": "string"
+            }
+          }
+        },
+        "networkPolicy": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
             }
           }
         },

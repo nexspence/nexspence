@@ -29,12 +29,12 @@ spec:
         checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
         {{- if .Values.postgresql.enabled }}
         # Roll the app when the chart-managed database password changes.
-        # Existing Secret contents are opaque to Helm and require a manual restart.
-        {{- if .Values.postgresql.auth.existingSecret }}
-        checksum/postgresql-password: {{ printf "%s/%s" .Values.postgresql.auth.existingSecret (include "nexspence.postgresql.secretPasswordKey" .) | sha256sum }}
-        {{- else }}
-        checksum/postgresql-password: {{ .Values.postgresql.auth.password | sha256sum }}
-        {{- end }}
+        # The annotation hashes the rendered Secret rather than the password
+        # on its own: a bare password hash in a Deployment annotation is an
+        # oracle for everyone who may read Deployments but not Secrets. The
+        # contents of an existing Secret stay opaque to Helm and still need a
+        # manual restart.
+        checksum/postgresql-secret: {{ include (print $.Template.BasePath "/postgresql.yaml") . | sha256sum }}
         {{- end }}
         {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}

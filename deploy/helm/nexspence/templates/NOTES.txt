@@ -18,3 +18,5 @@ Nexspence has been deployed!
 
 3. To upgrade:
    helm upgrade {{ .Release.Name }} nexspence/nexspence -f your-values.yaml
+
+4. Coming from the former Bitnami sub-chart? Its Secret keeps the application user's password under the key `password`, not `postgres-password` — reuse it with --set postgresql.auth.existingSecretPasswordKey=password.

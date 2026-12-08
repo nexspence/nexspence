@@ -77,6 +77,23 @@ jobs:
           render bundled
           grep -q 'name: ci-postgres' /tmp/helm-bundled.yaml
           grep -q 'clusterIP: None' /tmp/helm-bundled.yaml
+          # The bundled database needs the NetworkPolicy the former Bitnami
+          # sub-chart shipped, and the operator must be able to drop it.
+          grep -q 'kind: NetworkPolicy' /tmp/helm-bundled.yaml
+          render bundled-no-network-policy --set postgresql.networkPolicy.enabled=false
+          if grep -q 'kind: NetworkPolicy' /tmp/helm-bundled-no-network-policy.yaml; then
+            echo "::error::NetworkPolicy must not render when postgresql.networkPolicy.enabled=false"
+            exit 1
+          fi
+          # No checksum annotation may be derived from the database password:
+          # Deployments are readable by many more people than Secrets.
+          render bundled-checksum --set-string postgresql.auth.password='checksum-probe'
+          grep -q 'checksum/postgresql-secret:' /tmp/helm-bundled-checksum.yaml
+          password_sha="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest())' 'checksum-probe')"
+          if grep -E "checksum/[a-z-]+: ${password_sha}" /tmp/helm-bundled-checksum.yaml; then
+            echo "::error::a Deployment checksum is derived from the database password"
+            exit 1
+          fi
 
           render external-dsn \
             --set postgresql.enabled=false \
