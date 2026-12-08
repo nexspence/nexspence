@@ -933,6 +933,25 @@ func (h *Handler) serveWrite(c *gin.Context) {
 		return
 	}
 
+	// The middleware authorized the group, but a group grant does not imply a
+	// member grant: the writable member is a different repository, and the
+	// caller's privileges are checked against it before anything is forwarded.
+	// A failed check is a denial — never a silent forward. An anonymous caller
+	// never reaches this gate: the middleware refuses the write first (401),
+	// so the 403 below is what an authenticated caller without member-write
+	// sees.
+	if h.deps.RBAC != nil {
+		userID, _ := c.Get("userID")
+		roles, _ := c.Get("roles")
+		uid, _ := userID.(string)
+		roleList, _ := roles.([]string)
+		ok, err := h.deps.RBAC.CanAccessRepo(ctx, uid, roleList, targetRepo, filePath, "write")
+		if err != nil || !ok {
+			c.JSON(http.StatusForbidden, gin.H{"error": "access denied"})
+			return
+		}
+	}
+
 	rec := httptest.NewRecorder()
 	sub, _ := gin.CreateTestContext(rec)
 	sub.Request = c.Request.Clone(ctx)
