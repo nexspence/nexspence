@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"reflect"
 	"strings"
@@ -34,6 +35,7 @@ type Config struct {
 	Docker    DockerConfig    `mapstructure:"docker"`
 	Helm      HelmConfig      `mapstructure:"helm"`
 	Redis     RedisConfig     `mapstructure:"redis"`
+	Terraform TerraformConfig `mapstructure:"terraform"`
 	Proxy     ProxyConfig     `mapstructure:"proxy"`
 	Outbound  OutboundConfig  `mapstructure:"outbound"`
 	Metrics   MetricsConfig   `mapstructure:"metrics"`
@@ -97,17 +99,26 @@ type OutboundConfig struct {
 	AllowedInternalCIDRs []string `mapstructure:"allowed_internal_cidrs"`
 }
 
-// ProxyConfig configures the server-wide outbound proxy used when fetching from
-// upstream registries for proxy repositories. All fields are optional; when
-// empty, the standard HTTP_PROXY/HTTPS_PROXY/NO_PROXY environment variables are
-// honored instead. Per-repository proxy_config overrides these defaults.
+// ProxyConfig configures proxy metadata buffering and the server-wide outbound
+// proxy used to fetch from upstream registries. Empty outbound proxy fields
+// honor the standard HTTP_PROXY/HTTPS_PROXY/NO_PROXY environment variables.
+// Per-repository proxy_config overrides the outbound proxy defaults.
 type ProxyConfig struct {
-	HTTPProxy   string `mapstructure:"http_proxy"`
-	HTTPSProxy  string `mapstructure:"https_proxy"`
-	SOCKS5Proxy string `mapstructure:"socks5_proxy"`
-	NoProxy     string `mapstructure:"no_proxy"`
-	Username    string `mapstructure:"username"`
-	Password    string `mapstructure:"password"`
+	// MaxConnsPerHost bounds TCP connections per host and transport, not HTTP/2 streams.
+	// Zero selects 64; negative values are invalid.
+	MaxConnsPerHost int `mapstructure:"max_conns_per_host"`
+	// MaxInflightPerHost bounds concurrent requests per upstream host across
+	// direct and proxy clients, for HTTP/1.1 and HTTP/2. Zero selects 32.
+	MaxInflightPerHost int `mapstructure:"max_inflight_per_host"`
+	// MaxRewrittenMetadataBytes bounds buffered proxy metadata on cache fill
+	// and cache hit. Must be positive; the reader reserves one overflow byte.
+	MaxRewrittenMetadataBytes int64  `mapstructure:"max_rewritten_metadata_bytes"`
+	HTTPProxy                 string `mapstructure:"http_proxy"`
+	HTTPSProxy                string `mapstructure:"https_proxy"`
+	SOCKS5Proxy               string `mapstructure:"socks5_proxy"`
+	NoProxy                   string `mapstructure:"no_proxy"`
+	Username                  string `mapstructure:"username"`
+	Password                  string `mapstructure:"password"`
 }
 
 // BootstrapConfig holds the admin account that is created/synced on every startup.
@@ -122,6 +133,12 @@ type BootstrapConfig struct {
 	AdminPassword  string `mapstructure:"admin_password"`
 	AdminEmail     string `mapstructure:"admin_email"`
 	AdminFirstName string `mapstructure:"admin_first_name"`
+	// Recreate creates the admin account again when its row is missing on an
+	// instance that already has other users. It is off by default: a missing
+	// admin row there means the account was deleted on purpose, and recreating
+	// it would hand the account — and with it nx-admin — back to whoever knows
+	// the configured password.
+	Recreate bool `mapstructure:"recreate"`
 }
 
 // HTTPConfig configures the HTTP server (listen address, timeouts, body limit, TLS).
@@ -133,11 +150,14 @@ type HTTPConfig struct {
 	CORSOrigins     []string  `mapstructure:"cors_origins"`
 	TLS             TLSConfig `mapstructure:"tls"`
 	BaseURL         string    `mapstructure:"base_url"`
-	// TrustedProxies lists the peers (IPs or CIDRs) allowed to set
-	// X-Forwarded-For. Empty — the default — trusts nobody, so the audit log
-	// and the rate limiter see the real peer address. Use "*" to trust every
-	// hop, which is only safe when the server is unreachable except through a
-	// proxy you control.
+	// TrustedProxies lists the peers (IPs or CIDRs) allowed to speak for the
+	// client: they may set X-Forwarded-For, and — for a request that came
+	// from one of them — X-Forwarded-Host and X-Forwarded-Proto, which name
+	// the public host and scheme the client reached the instance on. Empty —
+	// the default — trusts nobody, so the audit log and the rate limiter see
+	// the real peer address and the public URL is http.base_url alone. Use
+	// "*" to trust every hop, which is only safe when the server is
+	// unreachable except through a proxy you control.
 	TrustedProxies []string `mapstructure:"trusted_proxies"`
 	// CSP overrides the Content-Security-Policy served with the UI. Empty uses
 	// the built-in policy; the literal "off" omits the header, for deployments
@@ -221,6 +241,16 @@ type AuthConfig struct {
 	RateLimitEnabled  bool    `mapstructure:"rate_limit_enabled"`
 	RateLimitRPS      float64 `mapstructure:"rate_limit_rps"`
 	RateLimitBurst    float64 `mapstructure:"rate_limit_burst"`
+
+	// RequireAPITokenForBasicAuth makes the artifact endpoints answer Basic
+	// auth only with an API token (nxs_*): a real LDAP or local password is
+	// refused there instead of verified, so it can never end up in a
+	// ~/.m2/settings.xml, a .npmrc, a `docker login` or a CI secret (#851).
+	// The Web UI and the management API keep taking the real password — that
+	// is where a user creates and revokes the tokens in the first place.
+	// Off by default: no existing deployment changes behavior.
+	RequireAPITokenForBasicAuth bool `mapstructure:"require_api_token_for_basic_auth"`
+
 	// AllowInsecureDefaults permits the server to start even when the shipped
 	// default JWT secret or admin password ("admin123") is in use. Intended for
 	// local dev / quick-start only; production must leave this false.
@@ -239,6 +269,7 @@ type LogConfig struct {
 // LDAPConfig configures LDAP/Active Directory authentication.
 type LDAPConfig struct {
 	Enabled            bool            `mapstructure:"enabled"`
+	BasicAuthCacheTTL  time.Duration   `mapstructure:"basic_auth_cache_ttl"`
 	Host               string          `mapstructure:"host"`
 	Port               int             `mapstructure:"port"`
 	UseTLS             bool            `mapstructure:"use_tls"`   // LDAPS (port 636)
@@ -584,6 +615,16 @@ type HelmConfig struct {
 	IndexCacheTTL time.Duration `mapstructure:"index_cache_ttl"`
 }
 
+// TerraformConfig configures the Terraform registry format.
+type TerraformConfig struct {
+	// SigningKey is the path to an armored OpenPGP private key (the output of
+	// `gpg --export-secret-keys --armor`) that signs the checksum document of
+	// a hosted provider version. Empty — the default — means no key: the
+	// server serves the checksum document unsigned and a Terraform client
+	// cannot install a provider through the registry protocol.
+	SigningKey string `mapstructure:"signing_key"`
+}
+
 // SubdomainConnectorConfig configures per-repository Docker subdomain routing.
 //
 // Aliases decouple the client-facing hostname from the repository name (#282):
@@ -653,6 +694,7 @@ func Load(path string) (*Config, error) {
 	v.SetDefault("auth.password_min_length", 8)
 	v.SetDefault("auth.bcrypt_cost", 12)
 	v.SetDefault("auth.token_max_days", 90)
+	v.SetDefault("auth.require_api_token_for_basic_auth", false)
 	v.SetDefault("auth.rate_limit_enabled", true)
 	v.SetDefault("auth.rate_limit_rps", 50.0)
 	v.SetDefault("auth.rate_limit_burst", 100.0)
@@ -690,6 +732,10 @@ func Load(path string) (*Config, error) {
 	v.SetDefault("docker.subdomain_connector.base_domain", "")
 	v.SetDefault("docker.max_upload_bytes", int64(10<<30)) // 10 GiB
 	v.SetDefault("helm.index_cache_ttl", "5m")
+	// The same viper gap as the database.dsn block above: without a default the
+	// key is unreachable from NEXSPENCE_TERRAFORM_SIGNING_KEY when no config
+	// file is present.
+	v.SetDefault("terraform.signing_key", "")
 	v.SetDefault("oidc.enabled", false)
 	v.SetDefault("oidc.display_name", "SSO")
 	// Zero-value defaults so these stay reachable from the environment when
@@ -724,6 +770,7 @@ func Load(path string) (*Config, error) {
 	v.SetDefault("saml.username_attribute", "uid")
 	v.SetDefault("saml.name_attribute", "displayName")
 	v.SetDefault("ldap.enabled", false)
+	v.SetDefault("ldap.basic_auth_cache_ttl", "0s")
 	v.SetDefault("ldap.port", 389)
 	v.SetDefault("ldap.search_filter", "(uid={0})")
 	v.SetDefault("ldap.user_attributes.email", "mail")
@@ -763,6 +810,9 @@ func Load(path string) (*Config, error) {
 	v.SetDefault("ldap.host", "")
 	v.SetDefault("ldap.search_base", "")
 	v.SetDefault("proxy.http_proxy", "")
+	v.SetDefault("proxy.max_conns_per_host", 64)
+	v.SetDefault("proxy.max_inflight_per_host", 32)
+	v.SetDefault("proxy.max_rewritten_metadata_bytes", int64(32<<20))
 	v.SetDefault("proxy.https_proxy", "")
 	v.SetDefault("proxy.no_proxy", "")
 	v.SetDefault("proxy.password", "")
@@ -820,6 +870,24 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("parse config: %w", err)
 	}
 	cfg.UnknownKeys = UnknownKeys(md.Unused, os.Environ())
+	if cfg.Proxy.MaxConnsPerHost < 0 {
+		return nil, fmt.Errorf("proxy.max_conns_per_host must not be negative")
+	}
+	if cfg.Proxy.MaxInflightPerHost < 0 {
+		return nil, fmt.Errorf("proxy.max_inflight_per_host must not be negative")
+	}
+	if cfg.Proxy.MaxConnsPerHost == 0 {
+		cfg.Proxy.MaxConnsPerHost = 64
+	}
+	if cfg.Proxy.MaxInflightPerHost == 0 {
+		cfg.Proxy.MaxInflightPerHost = 32
+	}
+	if cfg.Proxy.MaxRewrittenMetadataBytes <= 0 || cfg.Proxy.MaxRewrittenMetadataBytes == math.MaxInt64 {
+		return nil, fmt.Errorf("proxy.max_rewritten_metadata_bytes must be between 1 and %d", int64(math.MaxInt64-1))
+	}
+	if cfg.LDAP.BasicAuthCacheTTL < 0 || cfg.LDAP.BasicAuthCacheTTL > time.Minute {
+		return nil, fmt.Errorf("ldap.basic_auth_cache_ttl must be between 0s and 1m")
+	}
 
 	if cfg.Database.DSN == "" {
 		return nil, fmt.Errorf("database.dsn is required (or set NEXSPENCE_DATABASE_DSN)")

@@ -142,12 +142,37 @@ proxy defaults, colour, command hints. Every place that special-cases a registry
 - Upstream auth: Docker Hub uses anonymous bearer token; `[Phase 8]` configurable upstream credentials per proxy repo
 - Private registries with a same-host token realm (ACR, Harbor, GHCR, Quay): the Bearer token request carries `remote_username` / `remote_password` only when the realm is on `remote_url`'s host and not an https→http downgrade; a realm on another host (Docker Hub, GitLab) is asked anonymously, and the retry carries the Bearer alone. A realm that rejects the credentials (401/403) is asked once more anonymously, so stale credentials do not break a public image. Token redirects remove credentials on host/port changes or TLS downgrades and never restore them later in the chain; same-origin redirects preserve them
 
+**OCI proxy manifests** (`docker` and `oci`): tag responses, `Docker-Content-Digest`
+and subsequent digest pulls identify the same verified bytes. Tags refer to immutable
+digest objects; replacing a tag preserves earlier digests, and legacy cache entries
+are pinned before being served or replaced. PostgreSQL locks protect cache reads,
+repairs and persistence across instances. All upstream requests, including digest
+availability checks, run outside these locks; persistence rechecks the current tag
+after acquiring the lock again. Proxy pulls spool manifests to temporary files and
+stream them to storage and clients, so upstream and existing cached manifests above
+4 MiB remain pullable with bounded memory. Digest verification, quotas, stored-byte
+accounting, physical store selection and both pull gates still apply. The hosted
+manifest push limit remains 4 MiB.
+
 **Group path**: `group.Handler`
 - Fans out to each member's full `FormatHandler.ServeHTTP`: hosted members first, then proxy
   members, each kind in `member_names` order, so a path a hosted member can serve is never
   fetched from a proxy upstream (#642)
 - First non-404 wins; sets `X-Nexspence-Source` header
 - Uses `httptest.ResponseRecorder` + `gin.CreateTestContext` isolation
+- A member whose **upstream** failed — a mirror that refused the request or answered with an
+  error — is a miss, not an answer: the group asks the next member instead of serving the
+  failure (#847). The proxy marks such an answer on the member's context
+  (`formats.UpstreamFailureKey`), so the group can report what broke when no member can serve
+  the path — a `502` naming the member and the upstream's status, not a `404` that claims the
+  artifact does not exist. A member's own refusal (a pull gate, a policy) is still relayed.
+- A member that does not answer within `memberAnswerTimeout` (15s) is abandoned and the group
+  moves on: a mirror that hangs must not hold the group. The bound covers the member's *answer*,
+  not the transfer that follows it, so a slow-but-working mirror is never cut off.
+- The **index** path keeps the same memory: a member that could not answer leaves a fault behind,
+  and a merged index that no member could serve answers a `502` naming that member and the reason,
+  not a `404` that claims the index does not exist. A member that answers `404` is an ordinary
+  absence and blames nothing.
 
 First-non-404 is right for content addressed by name or digest and **wrong for an aggregated
 listing**, where the first member shadows every later one. Formats whose index documents must be
@@ -156,13 +181,17 @@ combined implement one to three optional interfaces in `internal/formats/group_m
 | Interface | What it changes |
 | --- | --- |
 | `GroupIndexMerger` | the path is recognised as an index and member bodies are merged instead of first-wins |
-| `GroupIndexStrictMerger` | a member that answers non-2xx is **relayed** rather than skipped, so a listing is never quietly short |
+| `GroupIndexStrictMerger` | a format says what a member's failure means — where it answers that the failure is fatal, the member is **relayed** rather than skipped, so a listing is never quietly short; implementing the interface also makes a merge that cannot be completed an error instead of a degradation to one member's document |
 | `GroupIndexPaginator` | members are queried unpaginated and the *merged* document is paged — paging each member truncates its contribution and makes the entries past its cut unreachable by any later cursor |
 | `GroupIndexNameClaimer` | a per-package index that a hosted member answers with content is merged from the hosted members alone; proxy members are not asked, so a local name never reaches a public upstream (#642) |
 
 maven implements the first (merged `maven-metadata.xml`); the OCI handler implements all three for
 `tags/list`, `_catalog` and `referrers`. Maven, npm, PyPI, Go, NuGet and Terraform implement
 `GroupIndexNameClaimer` for their per-package indexes; repository-wide indexes are never claimed.
+
+apt and CRAN implement `GroupIndexStrictMerger` but answer that a member's failure is not fatal:
+an upstream archive or a mirror being down is an everyday event, and the group keeps serving
+what its remaining members hold (#848).
 
 **Blob store usage accounting**: `blob_stores.used_bytes` and the repository quota both count
 **stored bytes**, not asset rows. Several paths register more than one asset against one blob key
@@ -330,7 +359,7 @@ Still outstanding:
 │             │  (shared state)│     │  (shared blobs)      │     │
 │             └────────────────┘     └──────────────────────┘     │
 │                                                                  │
-│   Advisory locks replace in-process singleflight for proxy dedup │
+│   Proxy fill waits remain process-local on each replica        │
 │   Healthcheck /service/rest/v1/status/check → load balancer     │
 └─────────────────────────────────────────────────────────────────┘
 
@@ -434,8 +463,34 @@ main.go serve:
 ## Concurrency Model
 
 - Gin: N worker goroutines (GOMAXPROCS × 4 default)
-- Proxy cache dedup: in-process `singleflight` per blob key — prevents thundering herd
-  - **[Phase 10]** Replace with PostgreSQL advisory lock for multi-node safety
+- Proxy cache dedup: a process-local fill registry keyed by blob key plus normalized
+  `Accept` and `If-None-Match` headers. The owner releases the fill immediately after
+  blob and asset registration, independently of client streaming. Waiters retry the
+  cache lookup; an uncached 4xx/5xx outcome is relayed without another upstream
+  request. Transport failures, 304 responses and quota skips may require independent
+  fetches. Stale metadata uses a separate `revalidate:` key: waiters serve the cache
+  after the owner's attempt, even if it is still stale, without revalidating again.
+  Replicas deduplicate independently. Atomic blob puts and `RegisterStoredBlob`
+  preserve correctness across fills; no database connection is pinned by a lock
+  during a download.
+- Proxy streaming fills: a goroutine with `context.WithoutCancel` streams the upstream
+  into blob storage and hashes. A non-blocking client tee queues at most 4 MiB per
+  fill. When a client lags, the fill continues; after registration the client reopens
+  the blob, skips the already queued bytes and streams the remainder. The store has
+  no range-get interface, so this may read the blob twice (including a second Azure
+  download). HEAD uses `io.Discard`. Client cancellation does not cancel the fill.
+  Active upstream fills have a tee budget of 4 MiB ×
+  `proxy.max_inflight_per_host` per upstream host. After a fill completes, a slow
+  response may retain its queued bytes until drained (at most 4 MiB per response);
+  the upstream request limit does not bound these remaining response queues.
+- Upstream transports: 32 idle and 64 total TCP connections per host and transport
+  by default (`proxy.max_conns_per_host` overrides the latter). HTTP/2 remains
+  enabled: its streams are not bounded by the TCP connection limit. A shared
+  process-local semaphore bounds concurrent upstream requests per normalized host
+  to 32 (`proxy.max_inflight_per_host`), across direct and per-repository proxy
+  clients and both HTTP versions. The slot lasts until response-body close.
+  Both settings are initialized once at startup; 0 selects the default rather than
+  unlimited, and negatives are rejected.
 - Blob writes: streaming via `io.Pipe` + goroutine — no full buffer in memory
 - Audit writes: goroutine fire-and-forget (non-blocking on handler path)
 - Webhook delivery: goroutine per dispatch; HTTP client with 10s timeout

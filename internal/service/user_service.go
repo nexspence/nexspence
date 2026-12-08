@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path"
 	"strings"
+	"time"
 
 	"github.com/nexspence-oss/nexspence/internal/auth"
 	"github.com/nexspence-oss/nexspence/internal/config"
@@ -16,17 +17,20 @@ import (
 
 // UserService handles user management and authentication.
 type UserService struct {
-	users   repository.UserRepo
-	roles   repository.RoleRepo
-	auth    *auth.Service
-	ldap    auth.LDAPAuthenticator // nil when LDAP is disabled
-	ldapCfg config.LDAPConfig      // empty when LDAP is disabled
-	oidc    auth.OIDCAuthenticator // nil when OIDC is disabled
-	oidcCfg config.OIDCConfig      // empty when OIDC is disabled
-	groups  auth.GroupLookup       // nil unless a directory lookup (Google Admin SDK) is configured
-	saml    auth.SAMLAuthenticator // nil when SAML is disabled
-	samlCfg config.SAMLConfig      // empty when SAML is disabled
-	log     logger.Logger
+	users              repository.UserRepo
+	roles              repository.RoleRepo
+	auth               *auth.Service
+	ldap               auth.LDAPAuthenticator // nil when LDAP is disabled
+	ldapCfg            config.LDAPConfig      // empty when LDAP is disabled
+	oidc               auth.OIDCAuthenticator // nil when OIDC is disabled
+	oidcCfg            config.OIDCConfig      // empty when OIDC is disabled
+	groups             auth.GroupLookup       // nil unless a directory lookup (Google Admin SDK) is configured
+	saml               auth.SAMLAuthenticator // nil when SAML is disabled
+	samlCfg            config.SAMLConfig      // empty when SAML is disabled
+	log                logger.Logger
+	basicAuthCache     *basicAuthVerificationCache
+	ldapBasicAuthCache *basicAuthVerificationCache
+	checkPassword      func(hash, password string) error
 }
 
 // NewUserService constructs a service for managing users, their passwords, and roles.
@@ -36,7 +40,7 @@ func NewUserService(
 	auth *auth.Service,
 	log logger.Logger,
 ) *UserService {
-	return &UserService{users: users, roles: roles, auth: auth, log: log}
+	return &UserService{users: users, roles: roles, auth: auth, log: log, basicAuthCache: newBasicAuthVerificationCache(), checkPassword: auth.CheckPassword}
 }
 
 // WithLDAP attaches an LDAP authenticator and its config.
@@ -44,6 +48,11 @@ func NewUserService(
 func (s *UserService) WithLDAP(l auth.LDAPAuthenticator, cfg config.LDAPConfig) *UserService {
 	s.ldap = l
 	s.ldapCfg = cfg
+	if cfg.BasicAuthCacheTTL > 0 {
+		s.ldapBasicAuthCache = newBasicAuthVerificationCacheWithTTL(cfg.BasicAuthCacheTTL)
+	} else {
+		s.ldapBasicAuthCache = nil
+	}
 	return s
 }
 
@@ -116,6 +125,59 @@ func (s *UserService) Login(ctx context.Context, username, password string) (str
 	}
 	_ = s.users.UpdateLastLogin(ctx, username)
 	return token, u, nil
+}
+
+// AuthenticateBasic validates Basic credentials for data routes without minting a JWT.
+// Successful local checks use the bounded local cache; LDAP checks are cached only
+// when ldap.basic_auth_cache_ttl is explicitly configured. The current user record
+// is loaded for every request so account status and roles remain current.
+func (s *UserService) AuthenticateBasic(ctx context.Context, username, password string) (*domain.User, error) {
+	u, err := s.users.Get(ctx, username)
+	if err != nil && !errors.Is(err, repository.ErrNotFound) {
+		return nil, err
+	}
+	if s.ldap != nil && u == nil && strings.ToLower(username) != username {
+		normalizedUser, normalizedErr := s.users.Get(ctx, strings.ToLower(username))
+		if normalizedErr != nil && !errors.Is(normalizedErr, repository.ErrNotFound) {
+			return nil, normalizedErr
+		}
+		if normalizedUser != nil && normalizedUser.Source == domain.UserSourceLDAP {
+			u = normalizedUser
+		}
+	}
+	if s.ldap != nil && (u == nil || u.Source == domain.UserSourceLDAP) {
+		if u != nil && u.Status != domain.UserStatusActive {
+			return nil, fmt.Errorf("%w: user account is not active", ErrInvalidInput)
+		}
+		if s.ldapBasicAuthCache != nil && u != nil && s.ldapBasicAuthCache.valid(strings.ToLower(username), password, u) {
+			if u.LastLogin == nil || time.Since(*u.LastLogin) >= time.Minute {
+				_ = s.users.UpdateLastLogin(ctx, u.Username)
+			}
+			return u, nil
+		}
+		_, ldapUser, loginErr := s.Login(ctx, username, password)
+		if loginErr == nil && ldapUser != nil && ldapUser.Source == domain.UserSourceLDAP && s.ldapBasicAuthCache != nil {
+			s.ldapBasicAuthCache.remember(ldapUser.Username, password, ldapUser)
+		}
+		return ldapUser, loginErr
+	}
+	if u == nil {
+		return nil, fmt.Errorf("%w: user %q", ErrNotFound, username)
+	}
+	cacheHit := s.basicAuthCache.valid(username, password, u)
+	if u.Status != domain.UserStatusActive {
+		return nil, fmt.Errorf("%w: user account is not active", ErrInvalidInput)
+	}
+	if !cacheHit {
+		if err := s.checkPassword(u.PasswordHash, password); err != nil {
+			return nil, err
+		}
+		s.basicAuthCache.remember(username, password, u)
+	}
+	if u.LastLogin == nil || time.Since(*u.LastLogin) >= time.Minute {
+		_ = s.users.UpdateLastLogin(ctx, username)
+	}
+	return u, nil
 }
 
 // loginLDAP authenticates via LDAP and upserts the local user record.
@@ -474,6 +536,37 @@ func (s *UserService) SetUserRoles(ctx context.Context, userID string, roleIDs [
 	return nil
 }
 
+// externalIDConflict refuses a login whose identity does not match the one
+// the account is bound to.
+//
+// The username is the mutable half of a login; the subject (the OIDC `sub`
+// claim, the SAML NameID) is the immutable one. An IdP may hand the same
+// username to a different principal — the employee left, the address was
+// recycled, the directory was renamed — and the account, with the roles on
+// it, must not follow.
+func externalIDConflict(u *domain.User, subject string) error {
+	if u == nil || subject == "" || u.ExternalID == "" || u.ExternalID == subject {
+		return nil
+	}
+	return fmt.Errorf("%w: username %q is bound to a different identity", ErrProvisioningConflict, u.Username)
+}
+
+// recordExternalID binds the identity the IdP vouches for to the account.
+//
+// An account provisioned before the subject was recorded has nothing to
+// compare against: it binds here, on its next login, and the check applies
+// from then on.
+func (s *UserService) recordExternalID(ctx context.Context, u *domain.User, subject string) error {
+	if subject == "" || u.ExternalID == subject {
+		return nil
+	}
+	if err := s.users.SetExternalID(ctx, u.ID, subject); err != nil {
+		return fmt.Errorf("record the identity of %q: %w", u.Username, err)
+	}
+	u.ExternalID = subject
+	return nil
+}
+
 // LoginOIDC upserts the user and assigns roles based on OIDC claims.
 // Roles are REPLACED (not merged) on every login — IdP is source of truth.
 func (s *UserService) LoginOIDC(ctx context.Context, claims *auth.OIDCClaims, rawIDToken string) (string, *domain.User, error) {
@@ -493,6 +586,9 @@ func (s *UserService) LoginOIDC(ctx context.Context, claims *auth.OIDCClaims, ra
 	if existing != nil && existing.Source != domain.UserSourceOIDC {
 		return "", nil, fmt.Errorf("%w: username %q is claimed by %s",
 			ErrProvisioningConflict, username, existing.Source)
+	}
+	if err := externalIDConflict(existing, claims.Subject); err != nil {
+		return "", nil, err
 	}
 
 	if existing == nil {
@@ -515,6 +611,9 @@ func (s *UserService) LoginOIDC(ctx context.Context, claims *auth.OIDCClaims, ra
 		existing.FirstName = claims.FirstName
 		existing.LastName = claims.LastName
 		_ = s.users.Update(ctx, existing)
+	}
+	if err := s.recordExternalID(ctx, existing, claims.Subject); err != nil {
+		return "", nil, err
 	}
 
 	if existing.Status != domain.UserStatusActive {
@@ -691,6 +790,9 @@ func (s *UserService) LoginSAML(ctx context.Context, claims *auth.SAMLClaims) (s
 		return "", nil, fmt.Errorf("%w: username %q is claimed by %s",
 			ErrProvisioningConflict, username, existing.Source)
 	}
+	if err := externalIDConflict(existing, claims.Subject); err != nil {
+		return "", nil, err
+	}
 
 	if existing == nil {
 		if err := s.checkSAMLProvisioning(email); err != nil {
@@ -710,6 +812,9 @@ func (s *UserService) LoginSAML(ctx context.Context, claims *auth.SAMLClaims) (s
 		existing.Email = email
 		existing.FirstName = claims.Name
 		_ = s.users.Update(ctx, existing)
+	}
+	if err := s.recordExternalID(ctx, existing, claims.Subject); err != nil {
+		return "", nil, err
 	}
 
 	if existing.Status != domain.UserStatusActive {

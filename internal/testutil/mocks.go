@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -109,6 +110,7 @@ func (r *RepoRepo) Update(_ context.Context, repo *domain.Repository) error {
 		return r.Err
 	}
 	r.repos[repo.Name] = repo
+	r.touchGroupsListing(repo.Name)
 	return nil
 }
 func (r *RepoRepo) Delete(_ context.Context, name string) error {
@@ -118,7 +120,21 @@ func (r *RepoRepo) Delete(_ context.Context, name string) error {
 		return r.Err
 	}
 	delete(r.repos, name)
+	r.touchGroupsListing(name)
 	return nil
+}
+
+// touchGroupsListing mirrors the SQL: groups listing member are marked
+// changed. Callers hold r.mu.
+func (r *RepoRepo) touchGroupsListing(member string) {
+	for _, g := range r.repos {
+		if g.Type != domain.TypeGroup || g.Name == member {
+			continue
+		}
+		if slices.Contains(domain.GroupMemberNames(g), member) {
+			g.UpdatedAt = time.Now()
+		}
+	}
 }
 
 func (r *RepoRepo) ListNamesByCleanupPolicyID(_ context.Context, policyID string) ([]string, error) {
@@ -337,7 +353,8 @@ type ComponentRepo struct {
 	UpdateExtraErr error
 	// HasAssets, when set, tells Create whether a component still has assets,
 	// so a nil-Extra upsert of an emptied component resets its extra like the
-	// SQL does (#668). Unset, such an upsert keeps the extra.
+	// SQL does (#668), and lets DeleteOrphans really delete. Unset, such an
+	// upsert keeps the extra and DeleteOrphans only records the call.
 	HasAssets func(componentID string) bool
 	// DockerRowsByRepo maps repoName→browse rows; ListDockerBrowseRows returns the
 	// union of rows for the requested repo names (mirrors the SQL WHERE rep.name IN (...)).
@@ -500,7 +517,30 @@ func (c *ComponentRepo) Search(_ context.Context, params domain.SearchParams) (*
 	return &domain.Page[domain.Component]{Items: items, ContinuationToken: token}, nil
 }
 
-func (c *ComponentRepo) ListDockerBrowseRows(_ context.Context, names []string, _ int) ([]domain.DockerBrowseRow, error) {
+// ListDockerBrowseImageNames mirrors the SQL: one row per image name, with the
+// first asset path seen for that image as its sample path.
+func (c *ComponentRepo) ListDockerBrowseImageNames(_ context.Context, names []string) ([]domain.DockerBrowseRow, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.DockerBrowseErr != nil {
+		return nil, c.DockerBrowseErr
+	}
+	var out []domain.DockerBrowseRow
+	seen := map[string]bool{}
+	for _, n := range names {
+		for _, row := range c.DockerRowsByRepo[n] {
+			if seen[row.ImageName] {
+				continue
+			}
+			seen[row.ImageName] = true
+			out = append(out, domain.DockerBrowseRow{ImageName: row.ImageName, SamplePath: row.SamplePath})
+		}
+	}
+	return out, nil
+}
+
+// ListDockerBrowseImageRows mirrors the SQL restricted to one image name.
+func (c *ComponentRepo) ListDockerBrowseImageRows(_ context.Context, names []string, image string) ([]domain.DockerBrowseRow, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.DockerBrowseErr != nil {
@@ -508,7 +548,12 @@ func (c *ComponentRepo) ListDockerBrowseRows(_ context.Context, names []string, 
 	}
 	var out []domain.DockerBrowseRow
 	for _, n := range names {
-		out = append(out, c.DockerRowsByRepo[n]...)
+		for _, row := range c.DockerRowsByRepo[n] {
+			if row.ImageName != image {
+				continue
+			}
+			out = append(out, row)
+		}
 	}
 	return out, nil
 }
@@ -572,10 +617,23 @@ func (c *ComponentRepo) Create(_ context.Context, comp *domain.Component) error 
 			comp.CreatedAt = existing.CreatedAt
 			// Like the SQL upsert: a nil Extra keeps the stored one (#668),
 			// and tags are never touched.
+			emptied := c.HasAssets != nil && !c.HasAssets(existing.ID)
+			if comp.Extra != nil && len(comp.KeepExtraKeys) > 0 && !emptied {
+				merged := make(map[string]any, len(comp.Extra))
+				for k, v := range comp.Extra {
+					merged[k] = v
+				}
+				for _, k := range comp.KeepExtraKeys {
+					if v, ok := existing.Extra[k]; ok {
+						merged[k] = v
+					}
+				}
+				comp.Extra = merged
+			}
 			if comp.Extra == nil {
 				comp.Extra = existing.Extra
 				if c.HasAssets != nil && !c.HasAssets(existing.ID) {
-					comp.Extra = map[string]any{}
+					comp.Extra = initialExtra(comp)
 				}
 			}
 			comp.Tags = existing.Tags
@@ -585,8 +643,21 @@ func (c *ComponentRepo) Create(_ context.Context, comp *domain.Component) error 
 	}
 	c.nextID++
 	comp.ID = fmt.Sprintf("comp-%d", c.nextID)
+	if comp.Extra == nil {
+		comp.Extra = initialExtra(comp)
+	}
 	c.components[comp.ID] = comp
 	return nil
+}
+
+// initialExtra is what the SQL upsert records for a component that starts
+// over: a copy of InitialExtra, or an empty map.
+func initialExtra(comp *domain.Component) map[string]any {
+	out := make(map[string]any, len(comp.InitialExtra))
+	for k, v := range comp.InitialExtra {
+		out[k] = v
+	}
+	return out
 }
 func (c *ComponentRepo) Delete(_ context.Context, id string) error {
 	c.mu.Lock()
@@ -602,6 +673,15 @@ func (c *ComponentRepo) DeleteOrphans(_ context.Context, repoName string) error 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.DeleteOrphansCalls = append(c.DeleteOrphansCalls, repoName)
+	// With HasAssets wired, actually remove the repository's empty components,
+	// as the SQL does.
+	if c.HasAssets != nil {
+		for id, comp := range c.components {
+			if comp.Repository == repoName && !c.HasAssets(id) {
+				delete(c.components, id)
+			}
+		}
+	}
 	return nil
 }
 
@@ -661,6 +741,12 @@ type AssetRepo struct {
 	// path does a single pass instead of looping.
 	ListStaleCalls int
 	MigrationRows  []domain.MigrationAssetRow
+	// deletedAt mirrors the assets_deleted_at trigger: per repository name,
+	// when an asset was last deleted.
+	deletedAt map[string]time.Time
+	// LastDeletedAtErr, when non-nil, makes LastDeletedAt fail — the seam for
+	// "the deletion lookup did not work", which must not take the index down.
+	LastDeletedAtErr error
 	// MigrationListGate, when non-nil, holds ListForBlobStoreMigration until it
 	// is closed, parking a blob-store migration in the "running" state for as
 	// long as the test needs.
@@ -890,6 +976,25 @@ func (a *AssetRepo) TouchLastModified(_ context.Context, id string) error {
 	}
 	return nil
 }
+
+// LastDeletedAt implements repository.AssetRepo.
+func (a *AssetRepo) LastDeletedAt(_ context.Context, repoName string) (time.Time, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.LastDeletedAtErr != nil {
+		return time.Time{}, a.LastDeletedAtErr
+	}
+	return a.deletedAt[repoName], nil
+}
+
+// noteDeleted records a deletion from repoName; callers hold a.mu.
+func (a *AssetRepo) noteDeleted(repoName string) {
+	if a.deletedAt == nil {
+		a.deletedAt = map[string]time.Time{}
+	}
+	a.deletedAt[repoName] = time.Now()
+}
+
 func (a *AssetRepo) Delete(_ context.Context, id string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -905,6 +1010,7 @@ func (a *AssetRepo) Delete(_ context.Context, id string) error {
 	// off RepositoryID left the path index pointing at a deleted asset, so
 	// GetByPath kept resolving it.
 	delete(a.assets, asset.Repository+":"+asset.Path)
+	a.noteDeleted(asset.Repository)
 	return nil
 }
 func (a *AssetRepo) IncrementDownloads(_ context.Context, counts map[string]int64) error {
@@ -1197,6 +1303,7 @@ func (a *AssetRepo) DeleteIfUnchanged(_ context.Context, id, blobKey string, las
 	}
 	delete(a.byID, id)
 	delete(a.assets, v.Repository+":"+v.Path)
+	a.noteDeleted(v.Repository)
 	return true, nil
 }
 
@@ -1840,6 +1947,19 @@ func (r *UserRepo) BumpTokensValidAfter(_ context.Context, userID string) error 
 	}
 	if u, ok := r.byID[userID]; ok {
 		u.TokensValidAfter = time.Now()
+	}
+	return nil
+}
+
+// SetExternalID records the identity the IdP vouches for the account.
+func (r *UserRepo) SetExternalID(_ context.Context, userID, externalID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.Err != nil {
+		return r.Err
+	}
+	if u, ok := r.byID[userID]; ok {
+		u.ExternalID = externalID
 	}
 	return nil
 }

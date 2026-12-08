@@ -35,10 +35,22 @@ docker compose logs -f nexspence
 | Service | URL | Default credentials |
 |---------|-----|---------------------|
 | Web UI & REST API | http://localhost:8081 | `admin` / `admin123` |
-| Docker registry | localhost:5000 | same credentials |
+| Docker / OCI registry | http://localhost:8081/v2/ | same credentials |
 | PostgreSQL | localhost:5437 | `nexspence` / `nexspence` |
 
 > Change the admin password immediately after first login via **Admin → Security → Users**.
+
+## Testing the latest main-branch image
+
+Every merge to `main` publishes a multi-architecture image to GHCR with two tags: `main` and the short commit SHA. These tags track development builds; they do not move `latest`, which remains the latest versioned release.
+
+```bash
+docker pull ghcr.io/nexspence/nexspence:main
+# Pin a specific main commit instead of following the branch:
+docker pull ghcr.io/nexspence/nexspence:<short-commit-sha>
+```
+
+Use the versioned release image (or `latest`) for production deployments.
 
 ---
 
@@ -147,9 +159,10 @@ uses OSV.dev and works with nothing installed.
 |-----|---------|-------------|
 | `http.addr` | `:8081` | Listen address |
 | `http.base_url` | `http://localhost:8081` | Public URL used in download links |
-| `http.trusted_proxies` | `[]` | Peers (IPs/CIDRs) whose `X-Forwarded-For` is believed. Empty trusts nobody, so the audit log and rate limiter see the real peer. Set it to your reverse proxy when you run behind one; `["*"]` trusts every hop. |
+| `http.trusted_proxies` | `[]` | Peers (IPs/CIDRs) whose `X-Forwarded-For` is believed, and — for a request that actually came from one of them — whose `X-Forwarded-Host` and `X-Forwarded-Proto` are believed too. The latter is what makes an absolute link (npm's `dist.tarball`) name the host and scheme the client reached instead of the one in `http.base_url`. Empty trusts nobody, so the audit log and rate limiter see the real peer and the public URL is `http.base_url` alone. Set it to your reverse proxy when you run behind one; `["*"]` trusts every hop. |
 | `http.csp` | `""` | Content-Security-Policy for UI/API responses. Empty uses the built-in policy; `"off"` omits the header. Artifact paths are exempt. |
 | `http.cors_origins` | `[]` | Origins allowed to read API responses from a browser. Empty sends no CORS header — correct when the bundled UI shares this origin. `["*"]` lets any site read responses; opt in only for a public instance. |
+| `terraform.signing_key` | `""` | Path to an armored OpenPGP private key that signs the checksum document of a hosted Terraform provider version. The Terraform client installs a provider only when it can verify that signature against the key the registry publishes, so without this setting a hosted provider cannot be installed through the registry protocol. A path that names a file that cannot be read or parsed stops the instance from starting. Generate it with `gpg --quick-generate-key` and export it with `gpg --armor --export-secret-keys`; see [the Terraform guide](guides/terraform.md). |
 | `database.dsn` | `postgres://nexspence:nexspence@localhost:5437/nexspence` | PostgreSQL connection string |
 | `storage.default_type` | `local` | `local`, `s3` or `azure`. Anything else is refused at startup — a typo used to fall back to `local` while the configured bucket or container stayed empty. Switching this on an installation that already holds blobs needs a migration — see [Switching an existing installation to Azure](#switching-an-existing-installation-to-azure). |
 | `storage.local.base_path` | `./data/blobs` | Filesystem path for the default local blob store. Additional local stores created in the UI must live under this directory — on Kubernetes it is the blob PVC (`storage.local.mountPath`); a path outside it lands on the read-only container root. |
@@ -170,6 +183,7 @@ uses OSV.dev and works with nothing installed.
 | `auth.password_min_length` | `8` | Minimum length enforced on every locally-set password (user creation, self-service change in the profile modal, admin reset). The UI mirrors the value from `/api/v1/auth/config` so the forms state the rule, but the service layer is what enforces it. LDAP / OIDC / SAML accounts have no local password and are excluded. |
 | `auth.anonymous_enabled` | `true` | Instance-wide switch for unauthenticated reads. `false` refuses them everywhere, overriding any repository's `allow_anonymous`. |
 | `auth.token_max_days` | `180` | Maximum lifetime for user API tokens (`nxs_*`) |
+| `auth.require_api_token_for_basic_auth` | `false` | Answer HTTP Basic auth on the artifact endpoints (`/repository/*`, `/v2/*`) with an API token only. A real LDAP or local password is refused there with a 401 that names the token prefix instead of being verified, so it can never end up in a `~/.m2/settings.xml`, a `.npmrc`, a `docker login` or a CI secret. The Web UI and the management API keep accepting the real password, because that is where a user creates and revokes the tokens. A client that sent a token which was refused (expired, revoked, unknown) gets a separate message — "invalid or expired token" — so a stale token is not mistaken for a missing one. The 401 reaches the client, but a CLI may rewrite it: the server log is the reliable channel. Env: `NEXSPENCE_AUTH_REQUIRE_API_TOKEN_FOR_BASIC_AUTH` |
 | `outbound.allowed_internal_cidrs` | `[]` | Internal ranges the SSRF guard may reach for proxy, webhook and replication targets. Empty refuses every loopback/private/link-local/CGNAT address. |
 | `auth.rate_limit_enabled` | `true` | Token-bucket throttle per user (per client address when anonymous). Turning it off leaves `/api/v1/login` unmetered. |
 | `auth.rate_limit_rps` / `auth.rate_limit_burst` | `50` / `100` | Sustained rate and burst for the above |
@@ -232,6 +246,8 @@ Two things to know:
 
 Under Kubernetes the same switch is `config.bootstrapEnabled: false` in the Helm values, which also lets you drop `adminPassword` from the chart's Secret. Setting it through the environment works too: `NEXSPENCE_BOOTSTRAP_ENABLED=false`.
 
+To remove the local bootstrap account as well, first sign in with another administrator account (for example a Keycloak/OIDC account with the `nx-admin` role) and verify that it can manage users. Set `bootstrap.enabled: false` and restart to apply it, then delete the local account under Administration → Users. You cannot delete your own account from the UI; sign in as the other administrator first. If bootstrap remains enabled, deleting its configured `bootstrap.admin_username` account only removes it until the next server start, when it is created again.
+
 If you would rather keep the bootstrap on but stop storing the password in the file, leave `enabled: true` and pass it as `NEXSPENCE_BOOTSTRAP_ADMIN_PASSWORD` instead.
 
 ---
@@ -286,3 +302,27 @@ metrics:
 or `NEXSPENCE_METRICS_PUBLIC=true`, or `--set config.metricsPublic=true` for the Helm chart. The `authorization:` block then drops out of the scrape config.
 
 The endpoint serves `nexspence_requests_total`, `nexspence_request_duration_seconds`, `nexspence_artifacts_total`, `nexspence_bytes_stored_bytes`, `nexspence_downloads_total`, `nexspence_goroutines` and `nexspence_memory_alloc_bytes`, plus the standard Go and process collectors. `/healthz` and `/readyz` are always unauthenticated and are the right targets for probes.
+
+### Upstream connection and request limits
+
+`proxy.max_conns_per_host` bounds TCP connections per upstream host and transport
+(default 64). HTTP/2 multiplexes streams on a connection, so this setting does
+not bound concurrent requests. `ForceAttemptHTTP2` remains enabled on both direct
+and explicit proxy transports; both retain up to 32 idle connections per host.
+
+`proxy.max_inflight_per_host` bounds simultaneous upstream requests per normalized
+host (default 32), independently of HTTP/1.1 or HTTP/2. Direct and per-repository
+proxy clients share the same process-local semaphore; a slot is released when
+the response body is closed. Requests waiting for a slot respect cancellation.
+Replicas enforce these limits independently. Both settings are startup-only;
+**0 means the default, not unlimited**, and negative values are rejected.
+
+```yaml
+proxy:
+  max_conns_per_host: 64
+  max_inflight_per_host: 32
+```
+
+Environment overrides are `NEXSPENCE_PROXY_MAX_CONNS_PER_HOST` and
+`NEXSPENCE_PROXY_MAX_INFLIGHT_PER_HOST`. With Helm, use
+`config.proxy.maxConnsPerHost` and `config.proxy.maxInflightPerHost`.

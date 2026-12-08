@@ -394,7 +394,7 @@ body{font-family:'Inter',system-ui,sans-serif;background:var(--bg);color:var(--t
       <section id="sec-intro" class="doc-section">
         <div class="doc-section-title">Nexspence Documentation</div>
         <div class="doc-section-sub">Guides, configuration reference, and versioned changelog for Nexspence — the free, open-source universal artifact repository manager and drop-in alternative to commercial artifact repository managers.</div>
-        <p style="color:var(--dim);line-height:1.7;margin:14px 0">Nexspence manages Maven, npm, PyPI, Docker, OCI artifacts, Go modules, NuGet, Cargo, Helm, Apt, Yum/RPM, Conan, Raw, Conda and Terraform packages from a single self-hosted registry. Repositories can be Hosted (your published artifacts), Proxy (cached remote registries) or Group (multiple repositories under one URL).</p>
+        <p style="color:var(--dim);line-height:1.7;margin:14px 0">Nexspence manages Maven, npm, PyPI, Docker, OCI artifacts, Go modules, NuGet, Cargo, Helm, Apt, Yum/RPM, Conan, Raw, Conda, Terraform, RubyGems, R/CRAN, Alpine and Hugging Face packages from a single self-hosted registry. Repositories can be Hosted (your published artifacts), Proxy (cached remote registries) or Group (multiple repositories under one URL).</p>
         <p style="color:var(--dim);line-height:1.7;margin:14px 0">This documentation covers Quick Start, Installation, Repositories, per-format guides, Browse &amp; Search, Users, Roles &amp; Privileges (RBAC), Cleanup policies, Webhooks, Migration from Nexus, Monitoring, Build Promotion, Replication, and the full REST API reference.</p>
         <p style="color:var(--dim);line-height:1.7;margin:14px 0">Get started in under two minutes with Docker Compose: download the latest release, set a strong <code>admin_password</code> and <code>jwt_secret</code> in <code>config.yaml</code>, then run <code>docker compose up -d</code> and open the UI at <code>http://localhost:8081</code>.</p>
       </section>
@@ -437,6 +437,7 @@ open http://localhost:8081  <span class="cc"># default login: admin / admin123</
       <section id="sec-install" class="doc-section" hidden>
   <div class="doc-section-title" data-i18n="inst.title">Installation</div>
   <div class="doc-section-sub" data-i18n="inst.sub">Docker image: <code>ghcr.io/nexspence/nexspence:latest</code> — linux/amd64 and linux/arm64. Download the release zip from <a href="https://github.com/nexspence/nexspence/releases/latest" target="_blank" rel="noopener" style="color:var(--blue)">GitHub Releases</a>.</div>
+  <div class="alert-info" data-i18n="inst.main.tag"><strong>Testing a main-branch build?</strong> Each merge publishes <code>ghcr.io/nexspence/nexspence:main</code> and a short-SHA tag. The <code>latest</code> tag remains on the latest versioned release.</div>
 
   <div class="inst-platform">
     <!-- Platform switcher -->
@@ -473,7 +474,7 @@ docker compose up -d</div></div>
           <thead><tr><th data-i18n="inst.std.th.svc">Service</th><th data-i18n="inst.std.th.url">URL</th><th data-i18n="inst.std.th.creds">Default credentials</th></tr></thead>
           <tbody>
             <tr><td>Web UI &amp; REST API</td><td><code>http://localhost:8081</code></td><td><code>admin / admin123</code></td></tr>
-            <tr><td>Docker registry</td><td><code>localhost:5000</code></td><td>same</td></tr>
+            <tr><td>Docker / OCI registry</td><td><code>http://localhost:8081/v2/</code></td><td>same</td></tr>
             <tr><td>PostgreSQL</td><td><code>localhost:5437</code></td><td><code>nexspence / nexspence</code></td></tr>
             <tr><td>MinIO console</td><td><code>http://localhost:9001</code></td><td><code>minioadmin / minioadmin</code></td></tr>
           </tbody>
@@ -1012,13 +1013,14 @@ curl -sf http://localhost:8081/service/rest/v1/status/check</div></div>
       <tr><td>Maven</td><td><code>/repository/{name}/</code></td><td data-i18n="repo.urls.maven">Use as <code>&lt;url&gt;</code> in <code>pom.xml</code> or <code>settings.xml</code></td></tr>
       <tr><td>npm</td><td><code>/repository/{name}/</code></td><td data-i18n="repo.urls.npm">Use as <code>registry</code> in <code>.npmrc</code></td></tr>
       <tr><td>PyPI</td><td><code>/repository/{name}/simple/</code></td><td data-i18n="repo.urls.pypi">Use as <code>index-url</code> in <code>pip.conf</code></td></tr>
-      <tr><td>Docker</td><td><code>localhost:5000/{name}</code></td><td data-i18n="repo.urls.docker">Registry port 5000, image name includes repo</td></tr>
+      <tr><td>Docker</td><td><code>localhost:8081/{name}</code></td><td data-i18n="repo.urls.docker">Same port as the web UI, image name includes the repo</td></tr>
       <tr><td>Helm</td><td><code>/repository/{name}/</code></td><td data-i18n="repo.urls.helm">Add with <code>helm repo add</code></td></tr>
       <tr><td>Go</td><td><code>/repository/{name}/</code></td><td data-i18n="repo.urls.go">Set as <code>GOPROXY</code></td></tr>
       <tr><td>NuGet</td><td><code>/repository/{name}/index.json</code></td><td data-i18n="repo.urls.nuget">v3 flat container endpoint</td></tr>
       <tr><td>Cargo</td><td><code>/repository/{name}/</code></td><td data-i18n="repo.urls.cargo">Sparse index endpoint</td></tr>
       <tr><td>RubyGems</td><td><code>/repository/{name}/</code></td><td data-i18n="repo.urls.rubygems">Compact index + gem push</td></tr>
       <tr><td>Raw</td><td><code>/repository/{name}/</code></td><td data-i18n="repo.urls.raw">PUT/GET any path</td></tr>
+      <tr><td>APT</td><td><code>/repository/{name}/dists/{suite}/</code></td><td data-i18n="repo.urls.apt">Suite index, packages under <code>pool/</code></td></tr>
     </tbody>
   </table>
 
@@ -1029,6 +1031,32 @@ curl -sf http://localhost:8081/service/rest/v1/status/check</div></div>
   <div class="doc-section-title" data-i18n="fg.title">Format Setup Guides</div>
   <div class="doc-section-sub" data-i18n="fg.sub">How to configure your build tools and package managers to use Nexspence repositories. Replace <code>localhost:8081</code> with your server URL and <code>{repo}</code> with your repository name.</div>
 
+  <div class="inst-sep">Full guides</div>
+  <p style="font-size:.8rem;color:var(--dim);margin-bottom:10px;line-height:1.6">The snippets below are the quick version. The complete guides are published on this site — creating the repositories, publishing, verifying the upload, authentication and troubleshooting:</p>
+  <ul style="font-size:.8rem;color:var(--dim);line-height:1.9;margin:0 0 4px;padding-left:18px">
+    <li><a href="/docs/guides/maven.html">Maven guide</a> — mirrors, <code>mvn deploy</code>, checksums, group resolution</li>
+    <li><a href="/docs/guides/npm.html">npm guide</a> — <code>.npmrc</code>, publishing, scoped packages, registry search</li>
+    <li><a href="/docs/guides/pypi.html">PyPI guide</a> — <code>pip.conf</code>, <code>twine upload</code>, the simple index, PEP 503 names</li>
+    <li><a href="/docs/guides/docker.html">Docker / OCI guide</a> — registry port, <code>docker push</code>, Helm over OCI, cosign signatures</li>
+    <li><a href="/docs/guides/helm.html">Helm guide</a> — chart repositories, <code>index.yaml</code>, charts over OCI</li>
+    <li><a href="/docs/guides/go.html">Go modules guide</a> — <code>GOPROXY</code>, the checksum database, publishing a module</li>
+    <li><a href="/docs/guides/cargo.html">Cargo guide</a> — the sparse index, source replacement, <code>cargo publish</code></li>
+    <li><a href="/docs/guides/nuget.html">NuGet guide</a> — the v3 service index, <code>dotnet nuget push</code>, plain-HTTP sources</li>
+    <li><a href="/docs/guides/raw.html">Raw guide</a> — arbitrary paths, <code>curl --upload-file</code>, cleanup policies, quotas</li>
+    <li><a href="/docs/guides/apt.html">APT guide</a> — suites and <code>dists/&lt;suite&gt;/</code>, the source line, signing</li>
+    <li><a href="/docs/guides/yum.html">Yum / DNF guide</a> — the <code>repodata/</code> metadata, the <code>.repo</code> file, <code>dnf install</code>, publishing an RPM, group merging</li>
+    <li><a href="/docs/guides/conan.html">Conan guide</a> — <code>conan remote add</code>, <code>conan upload</code>, the v2 revisions protocol, group resolution</li>
+    <li><a href="/docs/guides/conda.html">Conda guide</a> — channels and platform subdirs, <code>repodata.json</code>, <code>.condarc</code>, publishing, group merging</li>
+    <li><a href="/docs/guides/terraform.html">Terraform guide</a> — the discovery document, <code>terraform login</code>, the <code>provider_installation</code> block, providers and modules</li>
+    <li><a href="/docs/guides/alpine.html">Alpine guide</a> — the repositories line, <code>APKINDEX.tar.gz</code>, publishing an <code>.apk</code>, unsigned indexes</li>
+    <li><a href="/docs/guides/rubygems.html">RubyGems guide</a> — the compact index, <code>gem sources</code>, <code>gem push</code>, <code>gem install</code></li>
+    <li><a href="/docs/guides/cran.html">R / CRAN guide</a> — the <code>PACKAGES</code> index, <code>options(repos = …)</code>, publishing a source tarball, group merging</li>
+    <li><a href="/docs/guides/huggingface.html">Hugging Face guide</a> — models, datasets and spaces, <code>HF_ENDPOINT</code>, <code>snapshot_download</code>, publishing a file, group merging</li>
+    <li><a href="/docs/guides/github-actions.html">GitHub Actions guide</a> — API tokens in CI, publishing from a workflow</li>
+    <li><a href="/docs/guides/reverse-proxy.html">Reverse proxy guide</a> — what works behind nginx without configuration, the four formats that need <code>http.base_url</code>, and how to check your own instance</li>
+    <li><a href="/docs/guides/">All format guides</a> — the index of every guide, with the repository URL patterns per format</li>
+  </ul>
+
   <!-- Maven -->
   <div class="inst-sep">Maven / Gradle</div>
   <p style="font-size:.8rem;color:var(--dim);margin-bottom:10px;line-height:1.6" data-i18n="fg.maven.desc">Add Nexspence as a mirror in <code>~/.m2/settings.xml</code> to route all dependency downloads through your proxy repository.</p>
@@ -1037,7 +1065,7 @@ curl -sf http://localhost:8081/service/rest/v1/status/check</div></div>
   &lt;mirrors&gt;
     &lt;mirror&gt;
       &lt;id&gt;nexspence&lt;/id&gt;
-      &lt;url&gt;http://localhost:8081/repository/maven-public/&lt;/url&gt;
+      &lt;url&gt;http://localhost:8081/repository/maven-group/&lt;/url&gt;
       &lt;mirrorOf&gt;*&lt;/mirrorOf&gt;
     &lt;/mirror&gt;
   &lt;/mirrors&gt;
@@ -1053,20 +1081,20 @@ curl -sf http://localhost:8081/service/rest/v1/status/check</div></div>
   <div class="cb-body">&lt;distributionManagement&gt;
   &lt;repository&gt;
     &lt;id&gt;nexspence&lt;/id&gt;
-    &lt;url&gt;http://localhost:8081/repository/maven-releases/&lt;/url&gt;
+    &lt;url&gt;http://localhost:8081/repository/maven-hosted/&lt;/url&gt;
   &lt;/repository&gt;
   &lt;snapshotRepository&gt;
     &lt;id&gt;nexspence&lt;/id&gt;
-    &lt;url&gt;http://localhost:8081/repository/maven-snapshots/&lt;/url&gt;
+    &lt;url&gt;http://localhost:8081/repository/maven-hosted/&lt;/url&gt;
   &lt;/snapshotRepository&gt;
 &lt;/distributionManagement&gt;</div></div>
 
   <!-- npm -->
   <div class="inst-sep">npm / yarn</div>
   <div class="cb"><div class="cb-bar"><span>.npmrc</span><button type="button" class="cb-copy" onclick="copyCode(this)">Copy</button></div>
-  <div class="cb-body">registry=http://localhost:8081/repository/npm-public/
-//localhost:8081/repository/npm-public/:_auth=YWRtaW46YWRtaW4xMjM=
-//localhost:8081/repository/npm-public/:always-auth=true</div></div>
+  <div class="cb-body">registry=http://localhost:8081/repository/npm-group/
+//localhost:8081/repository/npm-group/:_auth=YWRtaW46YWRtaW4xMjM=
+//localhost:8081/repository/npm-group/:always-auth=true</div></div>
   <div class="alert-info" data-i18n="fg.npm.auth.note"><strong>Auth token:</strong> <code>_auth</code> is base64 of <code>username:password</code>. Generate: <code>echo -n "admin:admin123" | base64</code>. To publish: <code>npm publish --registry http://localhost:8081/repository/npm-hosted/</code></div>
 
   <!-- PyPI -->
@@ -1083,24 +1111,24 @@ trusted-host = localhost</div></div>
 
   <!-- Docker -->
   <div class="inst-sep">Docker / OCI</div>
-  <div class="alert-info" data-i18n="fg.docker.insecure.note"><strong>HTTP registry:</strong> Add <code>"insecure-registries": ["localhost:5000"]</code> to Docker daemon config (<code>/etc/docker/daemon.json</code>) when using HTTP. Restart Docker after.</div>
+  <div class="alert-info" data-i18n="fg.docker.insecure.note"><strong>HTTP registry:</strong> The registry is served by the same HTTP port as the web UI — there is no separate registry port, so clients use <code>localhost:8081/{repo}/{image}:{tag}</code>. Docker treats loopback as insecure by default, so <code>localhost</code> needs no daemon change; for any other host, add <code>"insecure-registries": ["host:port"]</code> to the Docker daemon config (<code>/etc/docker/daemon.json</code>) and restart Docker.</div>
   <div class="cb"><div class="cb-bar"><span>shell</span><button type="button" class="cb-copy" onclick="copyCode(this)">Copy</button></div>
   <div class="cb-body"><span class="cc"># Login</span>
-docker login localhost:5000 -u admin -p admin123
+docker login localhost:8081 -u admin -p admin123
 
 <span class="cc"># Pull through proxy</span>
-docker pull localhost:5000/docker-proxy/library/nginx:latest
+docker pull localhost:8081/docker-proxy/nginx:latest
 
 <span class="cc"># Push to hosted</span>
-docker tag myimage:1.0 localhost:5000/docker-hosted/myimage:1.0
-docker push localhost:5000/docker-hosted/myimage:1.0</div></div>
+docker tag myimage:1.0 localhost:8081/docker-dev/myimage:1.0
+docker push localhost:8081/docker-dev/myimage:1.0</div></div>
 
   <!-- Helm -->
   <div class="inst-sep">Helm Charts</div>
   <div class="cb"><div class="cb-bar"><span>shell</span><button type="button" class="cb-copy" onclick="copyCode(this)">Copy</button></div>
   <div class="cb-body"><span class="cc"># Add repository</span>
 helm repo add nexspence \
-  http://localhost:8081/repository/helm-public/ \
+  http://localhost:8081/repository/helm-charts/ \
   --username admin --password admin123
 
 helm repo update
@@ -1140,7 +1168,7 @@ git-fetch-with-cli = true</div></div>
   <div class="cb"><div class="cb-bar"><span>shell</span><button type="button" class="cb-copy" onclick="copyCode(this)">Copy</button></div>
   <div class="cb-body"><span class="cc"># Add source</span>
 dotnet nuget add source \
-  http://localhost:8081/repository/nuget-public/index.json \
+  http://localhost:8081/repository/nuget-group/index.json \
   --name nexspence \
   --username admin \
   --password admin123 \
@@ -1157,11 +1185,11 @@ dotnet nuget push mypackage.nupkg \
   <div class="cb-body"><span class="cc"># Upload a file</span>
 curl -u admin:admin123 \
   -T myfile.tar.gz \
-  http://localhost:8081/repository/raw-hosted/releases/myfile.tar.gz
+  http://localhost:8081/repository/raw-artifacts/releases/myfile.tar.gz
 
 <span class="cc"># Download</span>
 curl -u admin:admin123 \
-  -O http://localhost:8081/repository/raw-hosted/releases/myfile.tar.gz</div></div>
+  -O http://localhost:8081/repository/raw-artifacts/releases/myfile.tar.gz</div></div>
       </section>
       <section id="sec-browse-search" class="doc-section" hidden>
   <div class="doc-section-title" data-i18n="bs.title">Browse &amp; Search</div>
@@ -1192,7 +1220,7 @@ curl -u admin:admin123 \
 
 <span class="cc"># Filter by format and repository</span>
 curl -u admin:admin123 \
-  "http://localhost:8081/service/rest/v1/search?format=maven2&repository=maven-releases&q=spring"
+  "http://localhost:8081/service/rest/v1/search?format=maven2&repository=maven-hosted&q=spring"
 
 <span class="cc"># List all components in a repository</span>
 curl -u admin:admin123 \
@@ -1235,8 +1263,9 @@ curl -H "Authorization: Bearer nxs_abc123..." \
 
 <span class="cc"># Basic auth (username + token as password)</span>
 curl -u admin:nxs_abc123... \
-  http://localhost:8081/service/rest/v1/components?repository=maven-releases</div></div>
+  http://localhost:8081/service/rest/v1/components?repository=maven-hosted</div></div>
   <div class="alert-info" data-i18n="usr.token.limit.note"><strong>Token expiry:</strong> Maximum lifetime is controlled by <code>auth.token_max_days</code> in <code>config.yaml</code> (default 180 days). Tokens are hashed (SHA-256) — the plaintext is never stored.</div>
+  <div class="alert-info" data-i18n="usr.token.recommendation"><strong>Recommended for CI/CD and package managers:</strong> Use an API token for automated artifact traffic. Tokens can be revoked separately from the user password; Basic username/password remains supported.</div>
       </section>
       <section id="sec-rbac" class="doc-section" hidden>
   <div class="doc-section-title" data-i18n="rbac.title">Roles &amp; Privileges</div>
@@ -1876,20 +1905,21 @@ const TRANSLATIONS={
     'repo.urls.maven':'Use as <code>&lt;url&gt;</code> in <code>pom.xml</code> or <code>settings.xml</code>',
     'repo.urls.npm':'Use as <code>registry</code> in <code>.npmrc</code>',
     'repo.urls.pypi':'Use as <code>index-url</code> in <code>pip.conf</code>',
-    'repo.urls.docker':'Registry port 5000, image name includes repo',
+    'repo.urls.docker':'Same port as the web UI, image name includes the repo',
     'repo.urls.helm':'Add with <code>helm repo add</code>',
     'repo.urls.go':'Set as <code>GOPROXY</code>',
     'repo.urls.nuget':'v3 flat container endpoint',
     'repo.urls.cargo':'Sparse index endpoint',
     'repo.urls.rubygems':'Compact index + gem push',
     'repo.urls.raw':'PUT/GET any path',
+    'repo.urls.apt':'Suite index, packages under <code>pool/</code>',
     'repo.anon.sep':'Anonymous Access',
     'repo.anon.info':'Enable <strong>Allow anonymous access</strong> on a repository to let unauthenticated users download artifacts. Write operations always require authentication.',
     'fg.title':'Format Setup Guides',
     'fg.sub':'How to configure your build tools and package managers to use Nexspence repositories. Replace <code>localhost:8081</code> with your server URL.',
     'fg.maven.desc':'Add Nexspence as a mirror in <code>~/.m2/settings.xml</code> to route all dependency downloads through your proxy repository.',
     'fg.npm.auth.note':'<strong>Auth token:</strong> <code>_auth</code> is base64 of <code>username:password</code>. Generate: <code>echo -n "admin:admin123" | base64</code>.',
-    'fg.docker.insecure.note':'<strong>HTTP registry:</strong> Add <code>"insecure-registries": ["localhost:5000"]</code> to <code>/etc/docker/daemon.json</code> when using HTTP. Restart Docker after.',
+    'fg.docker.insecure.note':'<strong>HTTP registry:</strong> The registry is served by the same HTTP port as the web UI — there is no separate registry port, so clients use <code>localhost:8081/{repo}/{image}:{tag}</code>. Docker treats loopback as insecure by default, so <code>localhost</code> needs no daemon change; for any other host, add <code>"insecure-registries": ["host:port"]</code> to <code>/etc/docker/daemon.json</code> and restart Docker.',
     'bs.title':'Browse & Search','bs.sub':'Find, inspect, and download artifacts stored in Nexspence repositories.',
     'bs.browse.sep':'Browse','bs.search.sep':'Search',
     'bs.browse.s1.title':'Open Browse','bs.browse.s1.desc':'Click <strong>Browse</strong> in the sidebar. Select a repository from the dropdown.',
@@ -1902,11 +1932,12 @@ const TRANSLATIONS={
     'usr.users.sep':'User Management','usr.tokens.sep':'API Tokens',
     'usr.create.title':'Create a user','usr.create.desc':'Go to <strong>Admin → Security → Users</strong>. Click <strong>+ Create User</strong>. Assign roles immediately or later.',
     'usr.roles.title':'Assign roles','usr.roles.desc':'Open a user and click <strong>Assign Roles</strong>. The built-in <code>nx-admin</code> role grants full access; custom roles control per-repository access.',
-    'usr.ldap.title':'LDAP / Active Directory','usr.ldap.desc':'Configure LDAP in <code>config.yaml</code> under the <code>ldap</code> section. Users are provisioned on first login (JIT).',
+    'usr.ldap.title':'LDAP / Active Directory','usr.ldap.desc':'Configure LDAP in <code>config.yaml</code> under the <code>ldap</code> section. Users are provisioned on first login (JIT). LDAP Basic-auth checks hit the directory on every request by default; set <code>ldap.basic_auth_cache_ttl</code> (up to <code>1m</code>) to reduce CI/CD download latency, with directory password, lockout, and group changes delayed by that TTL.',
     'usr.changepw.title':'Change your password','usr.changepw.desc':'Local accounts change their own password via <strong>avatar → Profile → Change Password</strong>; admins reset any local account\u0027s password under <strong>Admin → Security → Users</strong>. A password change signs every session out. LDAP / OIDC / SAML accounts have no local password.',
     'usr.token.create.title':'Create a token','usr.token.create.desc':'Open your profile → <strong>API Tokens</strong>. Click <strong>Generate Token</strong>. The token is shown <strong>once</strong> — copy it immediately.',
     'usr.token.use.title':'Use the token','usr.token.use.desc':'Tokens start with <code>nxs_</code>. Use as Bearer token or as HTTP Basic password.',
     'usr.token.limit.note':'<strong>Token expiry:</strong> Maximum lifetime is controlled by <code>auth.token_max_days</code> in <code>config.yaml</code> (default 180 days). Tokens are hashed — never stored as plaintext.',
+    'usr.token.recommendation':'<strong>Recommended for CI/CD and package managers:</strong> Use an API token for automated artifact traffic. Tokens can be revoked separately from the user password; Basic username/password remains supported.',
     'rbac.title':'Roles & Privileges','rbac.sub':'Nexspence uses a three-layer access control model: Content Selectors → Privileges → Roles → Users.',
     'rbac.model.sep':'Access Control Model','rbac.cel.sep':'CEL Expression Examples','rbac.setup.sep':'Setting Up Access Control',
     'rbac.cs.title':'Content Selector','rbac.cs.desc':'A CEL expression that defines <em>which artifacts</em> the rule applies to. Variables: <code>format</code>, <code>path</code>, <code>repository</code>.',
@@ -2089,6 +2120,7 @@ const TRANSLATIONS={
     'tf.dev.desc':'To hack on the provider itself, point Terraform at your locally built binary with a dev override in <code>~/.terraformrc</code>.',
     'inst.title':'Installation',
     'inst.sub':'Docker image: <code>ghcr.io/nexspence/nexspence:latest</code> — linux/amd64 and linux/arm64. Download the release zip from <a href="https://github.com/nexspence/nexspence/releases/latest" target="_blank" rel="noopener" style="color:var(--blue)">GitHub Releases</a>.',
+    'inst.main.tag':'<strong>Testing a main-branch build?</strong> Each merge publishes <code>ghcr.io/nexspence/nexspence:main</code> and a short-SHA tag. The <code>latest</code> tag remains on the latest versioned release.',
     'inst.v.std':'Standard','inst.v.ha':'HA Cluster','inst.v.mon':'+ Monitoring',
     'inst.v.sso':'+ Keycloak SSO','inst.v.full':'Full Stack',
     'inst.std.s1.title':'Download &amp; configure',
@@ -2260,20 +2292,21 @@ const TRANSLATIONS={
     'repo.urls.maven':'Используйте как <code>&lt;url&gt;</code> в <code>pom.xml</code> или <code>settings.xml</code>',
     'repo.urls.npm':'Используйте как <code>registry</code> в <code>.npmrc</code>',
     'repo.urls.pypi':'Используйте как <code>index-url</code> в <code>pip.conf</code>',
-    'repo.urls.docker':'Порт реестра 5000, имя образа включает репозиторий',
+    'repo.urls.docker':'Тот же порт, что и веб-интерфейс; имя образа включает репозиторий',
     'repo.urls.helm':'Добавьте через <code>helm repo add</code>',
     'repo.urls.go':'Установите как <code>GOPROXY</code>',
     'repo.urls.nuget':'Endpoint v3 flat container',
     'repo.urls.cargo':'Sparse index endpoint',
     'repo.urls.rubygems':'Compact index + gem push',
     'repo.urls.raw':'PUT/GET любого пути',
+    'repo.urls.apt':'Индекс suite, пакеты в <code>pool/</code>',
     'repo.anon.sep':'Анонимный доступ',
     'repo.anon.info':'Включите <strong>Allow anonymous access</strong> для репозитория, чтобы неаутентифицированные пользователи могли скачивать артефакты. Операции записи всегда требуют аутентификации.',
     'fg.title':'Настройка форматов',
     'fg.sub':'Как настроить сборочные инструменты и пакетные менеджеры для работы с репозиториями Nexspence. Замените <code>localhost:8081</code> на адрес вашего сервера.',
     'fg.maven.desc':'Добавьте Nexspence как зеркало в <code>~/.m2/settings.xml</code>, чтобы все зависимости загружались через proxy-репозиторий.',
     'fg.npm.auth.note':'<strong>Токен авторизации:</strong> <code>_auth</code> — это base64 от <code>username:password</code>. Сгенерировать: <code>echo -n "admin:admin123" | base64</code>.',
-    'fg.docker.insecure.note':'<strong>HTTP-реестр:</strong> добавьте <code>"insecure-registries": ["localhost:5000"]</code> в <code>/etc/docker/daemon.json</code>. Перезапустите Docker.',
+    'fg.docker.insecure.note':'<strong>HTTP-реестр:</strong> Реестр работает на том же порту, что и веб-интерфейс, — отдельного порта нет: клиенты используют <code>localhost:8081/{repo}/{image}:{tag}</code>. Docker считает loopback небезопасным по умолчанию, поэтому для <code>localhost</code> менять конфиг демона не нужно; для другого хоста добавьте <code>"insecure-registries": ["host:port"]</code> в <code>/etc/docker/daemon.json</code> и перезапустите Docker.',
     'bs.title':'Обзор и поиск','bs.sub':'Находите, просматривайте и скачивайте артефакты из репозиториев Nexspence.',
     'bs.browse.sep':'Обзор','bs.search.sep':'Поиск',
     'bs.browse.s1.title':'Откройте Browse','bs.browse.s1.desc':'Нажмите <strong>Browse</strong> в сайдбаре. Выберите репозиторий из выпадающего списка.',
@@ -2286,11 +2319,12 @@ const TRANSLATIONS={
     'usr.users.sep':'Управление пользователями','usr.tokens.sep':'API-токены',
     'usr.create.title':'Создание пользователя','usr.create.desc':'Перейдите в <strong>Admin → Security → Users</strong>. Нажмите <strong>+ Create User</strong>.',
     'usr.roles.title':'Назначение ролей','usr.roles.desc':'Откройте пользователя и нажмите <strong>Assign Roles</strong>. Встроенная роль <code>nx-admin</code> даёт полный доступ.',
-    'usr.ldap.title':'LDAP / Active Directory','usr.ldap.desc':'Настройте LDAP в <code>config.yaml</code> в разделе <code>ldap</code>. Пользователи создаются при первом входе (JIT).',
+    'usr.ldap.title':'LDAP / Active Directory','usr.ldap.desc':'Настройте LDAP в <code>config.yaml</code> в разделе <code>ldap</code>. Пользователи создаются при первом входе (JIT). По умолчанию LDAP Basic-проверка обращается к каталогу на каждом запросе; задайте <code>ldap.basic_auth_cache_ttl</code> (максимум <code>1m</code>), чтобы ускорить загрузки CI/CD. Изменения пароля, блокировки и групп в каталоге применятся с задержкой до этого TTL.',
     'usr.changepw.title':'Смена пароля','usr.changepw.desc':'Локальные аккаунты меняют пароль через <strong>аватар → Profile → Change Password</strong>; администратор сбрасывает пароль локального аккаунта в <strong>Admin → Security → Users</strong>. Смена пароля завершает все сессии. У аккаунтов LDAP / OIDC / SAML локального пароля нет.',
     'usr.token.create.title':'Создание токена','usr.token.create.desc':'Откройте профиль → <strong>API Tokens</strong>. Нажмите <strong>Generate Token</strong>. Токен показывается <strong>один раз</strong> — скопируйте сразу.',
     'usr.token.use.title':'Использование токена','usr.token.use.desc':'Токены начинаются с <code>nxs_</code>. Используйте как Bearer-токен или пароль в HTTP Basic.',
     'usr.token.limit.note':'<strong>Срок действия:</strong> максимальный срок задаётся параметром <code>auth.token_max_days</code> в <code>config.yaml</code> (по умолчанию 180 дней). Токены хранятся в виде SHA-256 хеша.',
+    'usr.token.recommendation':'<strong>Рекомендуется для CI/CD и пакетных менеджеров:</strong> используйте API-токен для автоматической работы с артефактами. Его можно отозвать независимо от пароля пользователя; Basic-аутентификация по-прежнему поддерживается.',
     'rbac.title':'Роли и привилегии','rbac.sub':'Nexspence использует трёхуровневую модель контроля доступа: Content Selectors → Privileges → Roles → Users.',
     'rbac.model.sep':'Модель контроля доступа','rbac.cel.sep':'Примеры CEL-выражений','rbac.setup.sep':'Настройка контроля доступа',
     'rbac.cs.title':'Content Selector','rbac.cs.desc':'CEL-выражение, определяющее <em>какие артефакты</em> покрывает правило. Переменные: <code>format</code>, <code>path</code>, <code>repository</code>.',
@@ -2473,6 +2507,7 @@ const TRANSLATIONS={
     'tf.dev.desc':'Чтобы дорабатывать сам провайдер, направьте Terraform на локально собранный бинарник через dev override в <code>~/.terraformrc</code>.',
     'inst.title':'Установка',
     'inst.sub':'Docker-образ: <code>ghcr.io/nexspence/nexspence:latest</code> — linux/amd64 и linux/arm64. Скачайте архив релиза с <a href="https://github.com/nexspence/nexspence/releases/latest" target="_blank" rel="noopener" style="color:var(--blue)">GitHub Releases</a>.',
+    'inst.main.tag':'<strong>Нужна сборка из main?</strong> После каждого merge публикуются теги <code>ghcr.io/nexspence/nexspence:main</code> и короткий SHA коммита. Тег <code>latest</code> по-прежнему указывает на последний версионный релиз.',
     'inst.v.std':'Стандарт',
     'inst.v.ha':'HA-кластер',
     'inst.v.mon':'+ Мониторинг',

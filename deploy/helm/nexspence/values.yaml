@@ -68,6 +68,11 @@ config:
   # address. Emitted as NEXSPENCE_OUTBOUND_ALLOWED_INTERNAL_CIDRS (comma-separated).
   outbound:
     allowedInternalCidrs: []
+  proxy:
+    # -- TCP connections per upstream host and transport (HTTP/2 streams share connections). 0 selects default 64, not unlimited; negatives are rejected.
+    maxConnsPerHost: 64
+    # -- Concurrent upstream requests per host across direct/proxy clients and HTTP/1.1/HTTP/2. 0 selects default 32, not unlimited; negatives are rejected.
+    maxInflightPerHost: 32
   # -- JWT secret (min 32 chars). Leave empty to auto-generate a unique random
   # secret on first install and persist it across upgrades (recommended). Set an
   # explicit value only if you need to share the secret across clusters.
@@ -81,6 +86,12 @@ config:
   # longer a shipped default (it is auto-generated when jwtSecret is empty).
   allowInsecureDefaults: true
   jwtExpiryHours: 8
+  # -- Answer HTTP Basic auth on the artifact endpoints with an API token
+  # (nxs_*) only. A real LDAP or local password is refused there instead of
+  # being verified, so it can never end up in a package manager's config file
+  # or a CI secret. The Web UI and the management API keep accepting the real
+  # password.
+  requireApiTokenForBasicAuth: false
   # -- Create/repair the bootstrap admin on every start. Set to false once real
   # accounts exist, so the admin credentials below can be dropped from values
   # and the Secret; an existing admin is then never touched.
@@ -99,6 +110,14 @@ config:
   # the cluster network reaches the Service and a scrape token would just be one
   # more secret to rotate.
   metricsPublic: false
+  # -- Request rate limit. The limiter counts authenticated calls per user, so
+  # several users behind one address (a corporate NAT, a CI runner) do not
+  # share a bucket; anonymous calls are counted per client address. These
+  # mirror the server defaults — raise them when a package manager or a CI
+  # pipeline legitimately bursts, lower them to tighten an instance.
+  rateLimitEnabled: true
+  rateLimitRps: 50
+  rateLimitBurst: 100
   # -- Docker subdomain connector: serve each Docker repository on its own
   # hostname, so clients can `docker pull myrepo.example.com/alpine` instead of
   # `docker pull nexspence.example.com:8081/repository/myrepo/alpine`. Needs a
@@ -393,6 +412,15 @@ affinity: {}
 # libpq syntax — the chart just has nowhere to put the certificate file).
 extraVolumes: []
 extraVolumeMounts: []
+
+# -- Extra environment variables for the container, for a setting the chart
+# does not model yet:
+#   extraEnv:
+#     - name: NEXSPENCE_LOG_LEVEL
+#       value: debug
+# A value set here wins over the same variable coming from the chart's own
+# ConfigMap, because Kubernetes reads `env` after `envFrom`.
+extraEnv: []
 
 # ── Bundled PostgreSQL (official image, single replica) ───────────────
 # Convenience for a first install. Not HA, not replicated, no backups —

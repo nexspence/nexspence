@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -45,6 +47,7 @@ import (
 	"github.com/nexspence-oss/nexspence/internal/formats/terraform"
 	"github.com/nexspence-oss/nexspence/internal/formats/yum"
 	"github.com/nexspence-oss/nexspence/internal/logger"
+	"github.com/nexspence-oss/nexspence/internal/publicurl"
 	"github.com/nexspence-oss/nexspence/internal/redisclient"
 	"github.com/nexspence-oss/nexspence/internal/repository"
 	"github.com/nexspence-oss/nexspence/internal/repository/postgres"
@@ -290,19 +293,27 @@ func NewRouter(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, log 
 	promotionSvc.WithAutoPromotionScanner(scanSvc, cfg.Scan.Enabled)
 
 	formatDeps := formats.Deps{
-		Repos:        repoRepo,
-		Components:   componentRepo,
-		Assets:       assetRepo,
-		Blobs:        blobRepo,
-		BlobStore:    localBlob,
-		Registry:     blobRegistry,
-		BaseURL:      cfg.HTTP.BaseURL,
-		Webhooks:     webhookSvc,
-		Downloads:    dlCounter,
-		RoutingRules: rrRepo,
-		RBAC:         rbacSvc,
-		Scanner:      scanTrigger,
-		Publishes:    promotionSvc,
+		Repos:      repoRepo,
+		Components: componentRepo,
+		Assets:     assetRepo,
+		Blobs:      blobRepo,
+		BlobStore:  localBlob,
+		Registry:   blobRegistry,
+		BaseURL:    cfg.HTTP.BaseURL,
+		// The public URL of a request: the deployment's own http.base_url,
+		// or the host a trusted reverse proxy says the client used. Only
+		// the formats that hand out absolute links ask it.
+		PublicURL: publicurl.NewResolver(cfg.HTTP.BaseURL, cfg.HTTP.TrustedProxies),
+		// The key that signs the checksum document of a hosted provider
+		// version (config terraform.signing_key). The Terraform client
+		// installs a provider only when it can verify that signature.
+		TerraformSigningKey: cfg.Terraform.SigningKey,
+		Webhooks:            webhookSvc,
+		Downloads:           dlCounter,
+		RoutingRules:        rrRepo,
+		RBAC:                rbacSvc,
+		Scanner:             scanTrigger,
+		Publishes:           promotionSvc,
 		// The docker/oci pull gate (#641) judges a manifest by its latest scan
 		// and lets the scanner's own pulls through — the account scanSvc
 		// hands Trivy above.
@@ -313,7 +324,8 @@ func NewRouter(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, log 
 		Tokens: authSvc,
 		// /v2/ upload paths are exempt from the global body cap, so this is the
 		// only bound on a staged blob upload (issue #208).
-		MaxUploadBytes: cfg.Docker.MaxUploadBytes,
+		MaxUploadBytes:            cfg.Docker.MaxUploadBytes,
+		MaxRewrittenMetadataBytes: cfg.Proxy.MaxRewrittenMetadataBytes,
 		// A Helm proxy looks the origin of every uncached chart up in the
 		// upstream index; this is how long a fetched index answers that.
 		HelmIndexCacheTTL: cfg.Helm.IndexCacheTTL,
@@ -415,6 +427,25 @@ func NewRouter(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, log 
 
 	// ── Gin engine ────────────────────────────────────────────
 	r := gin.New()
+	// Match before decoding: an escaped slash inside a username must stay
+	// within :userId, rather than turning into a second route segment (#687).
+	r.UseRawPath = true
+	r.UnescapePathValues = false
+	r.Use(func(c *gin.Context) {
+		if c.Request.URL.RawPath != "" {
+			// Gin uses QueryUnescape, which changes literal '+' into a space.
+			// These are path values: decode exactly once with PathUnescape.
+			for i := range c.Params {
+				value, err := url.PathUnescape(c.Params[i].Value)
+				if err != nil {
+					c.AbortWithStatus(http.StatusBadRequest)
+					return
+				}
+				c.Params[i].Value = value
+			}
+		}
+		c.Next()
+	})
 	// Decide whose X-Forwarded-For we believe before any middleware reads
 	// ClientIP. main validates the same list at startup, so an error here means
 	// the config changed underneath us: keep the fail-closed engine default of
@@ -425,7 +456,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, log 
 			log.Error("failed to reset trusted proxies", "err", err)
 		}
 	}
-	r.Use(gin.Recovery())
+	r.Use(recoveryMiddleware())
 	r.Use(requestLogger(log))
 	r.Use(corsMiddleware(cfg.HTTP.CORSOrigins))
 	r.Use(securityHeaders(cspPolicy(cfg)))
@@ -445,33 +476,57 @@ func NewRouter(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, log 
 		r.Use(traceLogStash())
 	}
 	r.Use(AuditMiddleware(log, auditRepo))
-	if cfg.Auth.RateLimitEnabled {
-		r.Use(RateLimitMiddleware(log, cfg.Auth.RateLimitRPS, cfg.Auth.RateLimitBurst))
-	}
 
 	// Health probes: no auth, but inside the middleware chain — registering them
 	// earlier meant gin snapshotted an empty chain for them, leaving the
 	// readiness path without Recovery.
+	//
+	// They are deliberately left out of the rate limit: a probe answered with
+	// 429 marks the pod unready and takes the instance out of service.
 	registerHealthRoutes(r, handlers.LivenessHandler(), handlers.ReadinessHandler(log, pool, rdb))
 
 	authMW := handlers.AuthMiddleware(userSvc, tokenSvc, loginGuard, log)
 	adminMW := handlers.AdminRequired()
 
+	// The rate limiter keys on the user ID that the authentication middleware
+	// puts in the request context, and falls back to the client address for
+	// anonymous calls. It therefore has to run *behind* authentication, not on
+	// the engine: installed globally it ran first, never saw a user ID, and
+	// counted every request against the client address — so every user behind
+	// one address (a corporate NAT, a CI runner) shared a single bucket (#721).
+	//
+	// Every group below therefore carries it *after* its authentication
+	// middleware, and the routes without an identity carry it on their own.
+	rateLimitMW := gin.HandlerFunc(func(c *gin.Context) { c.Next() })
+	if cfg.Auth.RateLimitEnabled {
+		rateLimitMW = RateLimitMiddleware(log, cfg.Auth.RateLimitRPS, cfg.Auth.RateLimitBurst)
+	}
+
 	// ── Public endpoints ──────────────────────────────────────
-	r.GET("/service/rest/v1/status/check", func(c *gin.Context) {
+	// No identity to key on: the limiter counts these by client address. The
+	// login route is the reason rate limiting is on by default — it is the
+	// bcrypt cost-12 surface.
+	public := r.Group("", rateLimitMW)
+
+	public.GET("/service/rest/v1/status/check", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})
 	})
 
 	// Auth
-	r.POST("/api/v1/login", authH.Login)
+	public.POST("/api/v1/login", authH.Login)
 	// Nexus-compat login (used by some clients)
-	r.POST("/service/rest/v1/security/users/login", authH.Login)
+	public.POST("/service/rest/v1/security/users/login", authH.Login)
 
 	// Public: feature-detection for LoginPage (whether SSO button should render).
-	r.GET("/api/v1/auth/config", authH.Config)
+	public.GET("/api/v1/auth/config", authH.Config)
 
 	// Public: token creation policy (max expiry days).
-	r.GET("/api/v1/auth/token-policy", tokenH.TokenPolicy)
+	public.GET("/api/v1/auth/token-policy", tokenH.TokenPolicy)
+
+	// Public: product version, shown in the sidebar footer to every visitor.
+	// The admin-only /api/v1/system/info also carries the storage
+	// configuration, which names a server-side path and must stay private.
+	public.GET("/api/v1/version", systemH.Version)
 
 	// OIDC redirect flow — only registered when oidc.enabled=true.
 	// Audit events fire via the global AuditMiddleware above (callback GET
@@ -479,22 +534,22 @@ func NewRouter(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, log 
 	var oidcH *handlers.OIDCHandler
 	if oidcSvc != nil && oidcSealer != nil {
 		oidcH = handlers.NewOIDCHandler(oidcSvc, userSvc, userRepo, oidcSealer, cfg.OIDC, log)
-		r.GET("/api/v1/auth/oidc/login", oidcH.Login)
-		r.GET("/api/v1/auth/oidc/callback", oidcH.Callback)
+		public.GET("/api/v1/auth/oidc/login", oidcH.Login)
+		public.GET("/api/v1/auth/oidc/callback", oidcH.Callback)
 	}
 
 	if samlSvc != nil {
 		samlH := handlers.NewSAMLHandler(samlSvc, userSvc, cfg.SAML, log)
-		r.GET("/api/v1/auth/saml/metadata", samlH.Metadata)
-		r.GET("/api/v1/auth/saml/login", samlH.Login)
-		r.POST("/api/v1/auth/saml/acs", samlH.ACS)
+		public.GET("/api/v1/auth/saml/metadata", samlH.Metadata)
+		public.GET("/api/v1/auth/saml/login", samlH.Login)
+		public.POST("/api/v1/auth/saml/acs", samlH.ACS)
 	}
 
 	// Prometheus scrape endpoint — Bearer auth unless metrics.public is set.
-	registerMetricsRoute(r, cfg.Metrics.Public, authMW)
+	registerMetricsRoute(r, cfg.Metrics.Public, authMW, rateLimitMW)
 
 	// ── Authenticated endpoints (all valid users) ────────────
-	authed := r.Group("", authMW)
+	authed := r.Group("", authMW, rateLimitMW)
 	// Read endpoints that answer an unauthenticated caller too, marked
 	// publicRead below. Every one of them runs the request through RBACService,
 	// which serves an anonymous caller only for repositories carrying
@@ -504,7 +559,12 @@ func NewRouter(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, log 
 	// Browsing a public repository without signing in is what Nexus does, and
 	// what the web UI offers on top of this (#404). Writes, deletes and
 	// everything user-scoped stay on authed.
-	publicRead := r.Group("", handlers.OptionalAuth(userSvc, tokenSvc, loginGuard, log))
+	//
+	// The "Basic auth needs an API token" switch does not reach this group:
+	// these are management-API reads, not artifact requests, and the Web UI
+	// is where a user creates and revokes the tokens in the first place
+	// (#851).
+	publicRead := r.Group("", handlers.OptionalAuth(userSvc, tokenSvc, loginGuard, log, false), rateLimitMW)
 	{
 		authed.GET("/service/rest/v1/status", func(c *gin.Context) {
 			c.JSON(http.StatusOK, gin.H{"status": "ok"})
@@ -612,7 +672,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, log 
 	}
 
 	// ── Admin-only endpoints (nx-admin role required) ─────────
-	admin := r.Group("", authMW, adminMW)
+	admin := r.Group("", authMW, rateLimitMW, adminMW)
 	{
 		// ── Repositories (write) ──────────────────────────────
 		admin.POST("/service/rest/v1/repositories/:format/:type", repoH.Create)
@@ -779,7 +839,12 @@ func NewRouter(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, log 
 	// ── Artifact protocol endpoints ───────────────────────────
 	// Route /repository/:repoName/* to the appropriate format handler.
 	// The format is looked up from the repository record in the DB.
-	repo := r.Group("/repository/:repoName", handlers.OptionalAuth(userSvc, tokenSvc, loginGuard, log), rbacMW)
+	//
+	// The artifact surfaces answer Basic auth only with an API token when the
+	// operator asks for it (auth.require_api_token_for_basic_auth): a domain
+	// password must never be written into a ~/.m2/settings.xml, a .npmrc, a
+	// `docker login` or a CI secret (#851).
+	repo := r.Group("/repository/:repoName", handlers.OptionalAuth(userSvc, tokenSvc, loginGuard, log, cfg.Auth.RequireAPITokenForBasicAuth), rateLimitMW, rbacMW)
 	{
 		repo.Any("/*path", serveRepository(repoRepo, rrRepo, groupHandler, formatRegistry))
 	}
@@ -803,34 +868,36 @@ func NewRouter(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, log 
 	// anonymous token there, and per-repo RBAC decides their reads exactly as
 	// before. A side effect: "token" is a reserved name on the /v2/ surface,
 	// like "repository" already is — validateNameForFormat refuses both.
-	dockerV2Root := handlers.DockerV2Auth(userSvc, tokenSvc, loginGuard, log)
-	r.GET("/v2/", dockerV2Root)
-	r.HEAD("/v2/", dockerV2Root)
+	dockerV2Root := handlers.DockerV2Auth(userSvc, tokenSvc, loginGuard, log, cfg.Auth.RequireAPITokenForBasicAuth)
+	public.GET("/v2/", dockerV2Root)
+	public.HEAD("/v2/", dockerV2Root)
 	dockerTokenH := handlers.DockerToken(
 		authSvc, userSvc, tokenSvc, cfg.Auth.AnonymousEnabled,
-		time.Duration(cfg.Auth.JWTExpiryHours)*time.Hour, loginGuard, log)
-	r.GET("/v2/token", dockerTokenH)
-	r.POST("/v2/token", dockerTokenH) // containerd/BuildKit try the OAuth2 POST first
+		time.Duration(cfg.Auth.JWTExpiryHours)*time.Hour, loginGuard, log,
+		cfg.Auth.RequireAPITokenForBasicAuth)
+	public.GET("/v2/token", dockerTokenH)
+	public.POST("/v2/token", dockerTokenH) // containerd/BuildKit try the OAuth2 POST first
 	// Instance-level catalog (#261). A static route: without it the path fell
 	// into /v2/:repoName as a phantom repository named "_catalog", whose
 	// failed lookup denied even admins. On a subdomain host the rewriter still
 	// maps /v2/_catalog to that repository's own catalog, which is the right
 	// scope for a host that IS one repository.
 	dockerCatalogH := []gin.HandlerFunc{
-		handlers.OptionalAuth(userSvc, tokenSvc, loginGuard, log),
+		handlers.OptionalAuth(userSvc, tokenSvc, loginGuard, log, cfg.Auth.RequireAPITokenForBasicAuth),
+		rateLimitMW,
 		handlers.DockerCatalog(repoRepo, rbacSvc, assetRepo),
 	}
 	r.GET("/v2/_catalog", dockerCatalogH...)
 	r.HEAD("/v2/_catalog", dockerCatalogH...) // net/http drops the body for HEAD
 
 	dockerV2H := serveDockerV2(repoRepo, rrRepo, groupHandler, formatRegistry)
-	v2docker := r.Group("/v2/repository", handlers.OptionalAuth(userSvc, tokenSvc, loginGuard, log), handlers.RBACMiddleware(rbacSvc, repoRepo))
+	v2docker := r.Group("/v2/repository", handlers.OptionalAuth(userSvc, tokenSvc, loginGuard, log, cfg.Auth.RequireAPITokenForBasicAuth), rateLimitMW, handlers.RBACMiddleware(rbacSvc, repoRepo))
 	v2docker.Any("/:repoName/*dockerpath", dockerV2H)
 
 	// Short-path Docker: /v2/:repoName/* — no "repository/" segment required.
 	// Gin static segments take priority, so /v2/repository/:repoName/... still
 	// matches v2docker above; this group catches everything else under /v2/.
-	v2short := r.Group("/v2", handlers.OptionalAuth(userSvc, tokenSvc, loginGuard, log), handlers.RBACMiddleware(rbacSvc, repoRepo))
+	v2short := r.Group("/v2", handlers.OptionalAuth(userSvc, tokenSvc, loginGuard, log, cfg.Auth.RequireAPITokenForBasicAuth), rateLimitMW, handlers.RBACMiddleware(rbacSvc, repoRepo))
 	v2short.Any("/:repoName/*dockerpath", dockerV2H)
 
 	// ── Frontend static (production build) ────────────────────
@@ -934,7 +1001,7 @@ func serveDockerV2(
 
 		if repoDef.Type == domain.TypeGroup {
 			if !repoDef.Format.IsOCIRegistry() {
-				c.JSON(http.StatusBadRequest, gin.H{"error": "repository is not an OCI registry"})
+				writeNotOCIRegistry(c, repoDef)
 				return
 			}
 			c.Params = gin.Params{
@@ -946,7 +1013,7 @@ func serveDockerV2(
 		}
 
 		if !repoDef.Format.IsOCIRegistry() {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "repository is not an OCI registry"})
+			writeNotOCIRegistry(c, repoDef)
 			return
 		}
 
@@ -972,6 +1039,23 @@ func serveDockerV2(
 		}
 		h.ServeHTTP(c)
 	}
+}
+
+// writeNotOCIRegistry refuses a /v2/ request for a repository whose format
+// does not speak the distribution API. The usual way here is `helm push
+// oci://host/<helm-repo>` (#682): a helm repository is a classic chart
+// repository (index.yaml + chart uploads), and OCI charts belong in an oci or
+// docker repository. The body is the OCI error shape so registry clients that
+// read it print the reason; HEAD carries no body, so the status stays 400.
+func writeNotOCIRegistry(c *gin.Context, repo *domain.Repository) {
+	c.Header("Docker-Distribution-API-Version", "registry/2.0")
+	c.JSON(http.StatusBadRequest, gin.H{"errors": []gin.H{{
+		"code": "UNSUPPORTED",
+		"message": fmt.Sprintf(
+			"%q is a %s repository, not an OCI registry: push and pull OCI artifacts "+
+				"(docker images, helm push oci://, oras) through an oci or docker repository",
+			repo.Name, repo.Format),
+	}}})
 }
 
 // cleanupTaskAdapter adapts the cleanup repo (List) and service (RunPolicy) to the

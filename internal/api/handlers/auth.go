@@ -444,11 +444,16 @@ func dockerTokenRealm(r *http.Request) string {
 //     challenge on invalid credentials. An anonymous token from /v2/token is
 //     signature-valid and passes.
 //   - No Authorization header → 401 + challenge, unconditionally.
+//
+// requireAPIToken refuses a Basic credential that is not an API token instead
+// of verifying it, so a real password never reaches the directory and never
+// ends up in a `docker login` (#851).
 func DockerV2Auth(
 	users *service.UserService,
 	tokens *service.TokenService,
 	guard *loginguard.Guard, // nil = no per-account throttling
 	log logger.Logger, // nil = no auth logging
+	requireAPIToken bool, // true = a Basic credential must be an API token
 ) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.Header("Docker-Distribution-API-Version", "registry/2.0")
@@ -484,6 +489,25 @@ func DockerV2Auth(
 						c.Status(http.StatusOK)
 						return
 					}
+					// A token was sent and the token was refused: expired,
+					// revoked or unknown. Saying "you need a token" would send
+					// a client that already has one looking in the wrong place.
+					if requireAPIToken {
+						logAuthEvent(log, "authentication failed: invalid API token", c, username)
+						dockerChallenge(c)
+						c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": invalidTokenMessage})
+						return
+					}
+				}
+				// The token branch above is the only credential this surface
+				// accepts: a password is refused without being checked, so it
+				// never reaches the directory and never ends up in a
+				// `docker login` (#851).
+				if requireAPIToken {
+					logAuthEvent(log, "authentication refused: API token required", c, username)
+					dockerChallenge(c)
+					c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": apiTokenRequiredMessage})
+					return
 				}
 				ctx := c.Request.Context()
 				if wait := guard.RetryAfter(ctx, username); wait > 0 {
@@ -526,6 +550,18 @@ func QueryTokenAuth(users *service.UserService, tokens *service.TokenService, gu
 	}
 }
 
+// apiTokenRequiredMessage is what a client is told when a surface that only
+// accepts API tokens refuses a Basic credential that is not a token at all.
+// It names the token prefix, so the operator reading the response knows what
+// to put in the ~/.m2/settings.xml, the .npmrc or the `docker login` (#851).
+const apiTokenRequiredMessage = "basic auth on this endpoint requires an API token (nxs_*)" //nolint:gosec // an error message, not a credential
+
+// invalidTokenMessage is what a client is told when it did send a token and
+// the token was refused. It is not the same message as the one above: a
+// client with an expired or revoked token has a token, and telling it that
+// it needs one sends it looking in the wrong place.
+const invalidTokenMessage = "invalid or expired token" //nolint:gosec // an error message, not a credential
+
 // OptionalAuth sets user context if a valid Bearer JWT, Bearer API-token, or
 // Basic auth is present, but does not block unauthenticated requests. Basic
 // auth is required for Docker clients (`docker login`) so that pushes/cached
@@ -536,7 +572,14 @@ func QueryTokenAuth(users *service.UserService, tokens *service.TokenService, gu
 // is logged and charged to the same per-account budget as /api/v1/login.
 // Otherwise guessing against /repository/… is invisible to the audit trail
 // while costing a bcrypt per try.
-func OptionalAuth(users *service.UserService, tokens *service.TokenService, guard *loginguard.Guard, log logger.Logger) gin.HandlerFunc {
+//
+// requireAPIToken turns this surface into "token or nothing": a Basic
+// credential that is not an API token is refused instead of verified, so a
+// real password can never end up in a package manager's config file. It is
+// set on the artifact endpoints only — the management API keeps taking the
+// real password, because that is where a user creates and revokes the tokens
+// in the first place (#851).
+func OptionalAuth(users *service.UserService, tokens *service.TokenService, guard *loginguard.Guard, log logger.Logger, requireAPIToken bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		authHeader := c.GetHeader("Authorization")
 
@@ -557,6 +600,26 @@ func OptionalAuth(users *service.UserService, tokens *service.TokenService, guar
 					c.Next()
 					return
 				}
+				// The client did send a token, and the token was refused —
+				// expired, revoked or unknown. That is a different problem
+				// from "you sent a password", and telling a client with a
+				// broken token that it needs a token sends it looking in the
+				// wrong place.
+				if requireAPIToken {
+					logAuthEvent(log, "authentication failed: invalid API token", c, username)
+					c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": invalidTokenMessage})
+					return
+				}
+			}
+			// The token branch above is the only credential this surface
+			// accepts, so a password is refused without being checked. Refusing
+			// before the check is also what closes the throttle hole: a
+			// throttled account skips the password check and would otherwise
+			// continue as anonymous — a way around the switch.
+			if requireAPIToken {
+				logAuthEvent(log, "authentication refused: API token required", c, username)
+				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": apiTokenRequiredMessage})
+				return
 			}
 			// Throttled accounts skip the password check entirely: the request
 			// continues as anonymous and RBAC decides, without spending a bcrypt.
@@ -565,7 +628,7 @@ func OptionalAuth(users *service.UserService, tokens *service.TokenService, guar
 				c.Next()
 				return
 			}
-			if _, user, err := users.Login(ctx, username, password); err == nil {
+			if user, err := users.AuthenticateBasic(ctx, username, password); err == nil {
 				guard.RecordSuccess(ctx, username)
 				c.Set("username", user.Username)
 				c.Set("userID", user.ID)

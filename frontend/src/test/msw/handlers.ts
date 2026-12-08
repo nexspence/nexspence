@@ -1,4 +1,4 @@
-import { http, HttpResponse } from 'msw'
+import { http, HttpResponse } from '@/test/msw/http'
 import { fixtures } from '../fixtures'
 
 export const handlers = [
@@ -122,6 +122,10 @@ export const handlers = [
       storage: { default_type: 'local', local: { base_path: './data/blobs' } },
     })
   ),
+  // Public product version (sidebar footer)
+  http.get('/api/v1/version', () =>
+    HttpResponse.json({ version: '1.9.0', product: 'Nexspence' })
+  ),
   http.get('/service/rest/v1/status', () =>
     HttpResponse.json({ edition: 'OSS', version: '1.9.0' })
   ),
@@ -174,9 +178,20 @@ export const handlers = [
   http.get('/api/v1/browse/repositories/:name/tree', () =>
     HttpResponse.json({ rows: [] })
   ),
-  http.get('/api/v1/browse/repositories/:name/docker-tree', () =>
-    HttpResponse.json({ rows: [] })
-  ),
+  // Browse — the Docker tree is served by levels: the names of the images
+  // without a parameter, the content of one image with ?image=<name>.
+  http.get('/api/v1/browse/repositories/:name/docker-tree', ({ request }) => {
+    const image = new URL(request.url).searchParams.get('image')
+    if (image) {
+      return HttpResponse.json({
+        repository: '',
+        format: 'docker',
+        image,
+        root: { kind: 'folder', label: image, path: `/${image}`, children: [] },
+      })
+    }
+    return HttpResponse.json({ repository: '', format: 'docker', root: { kind: 'folder', label: '/', path: '/', children: [] } })
+  }),
   http.get('/api/v1/browse/repositories/:name/raw-tree', () =>
     HttpResponse.json({ rows: [] })
   ),

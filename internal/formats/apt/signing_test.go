@@ -57,6 +57,11 @@ func TestApt_InRelease_IsClearsigned(t *testing.T) {
 	require.True(t, bytes.HasPrefix(body, []byte("-----BEGIN PGP SIGNED MESSAGE-----")),
 		"InRelease must be clearsigned, got: %.60s", body)
 
+	// Legacy GnuPG (T7071) needs the CRC24 footer for unpadded v4
+	// signatures. Check the armor as well as the cryptographic signature.
+	if ring[0].PrimaryKey.Version == 4 {
+		assert.Regexp(t, `(?m)^=[A-Za-z0-9+/]{4}\r?$`, string(body))
+	}
 	block, rest := clearsign.Decode(body)
 	require.NotNil(t, block, "clearsign block must parse (trailing: %q)", string(rest))
 	assert.Contains(t, string(block.Plaintext), "Suite: stable")

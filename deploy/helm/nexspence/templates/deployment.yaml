@@ -237,6 +237,9 @@ spec:
                   name: {{ include "nexspence.postgresql.secretName" . }}
                   key: {{ include "nexspence.postgresql.secretPasswordKey" . }}
             {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
           envFrom:
             - configMapRef:
                 name: {{ include "nexspence.fullname" . }}

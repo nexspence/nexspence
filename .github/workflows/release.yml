@@ -31,7 +31,7 @@ jobs:
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
 
       - name: Log in to GHCR
-        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f  # v4.6.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -73,19 +73,19 @@ jobs:
           exit-code: '0'
 
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: go.mod
 
       - name: Set up Node
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020  # v7.0.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
         with:
           node-version: '20'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
       - name: Run GoReleaser
-        uses: goreleaser/goreleaser-action@f06c13b6b1a9625abc9e6e439d9c05a8f2190e94  # v7.2.3
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de  # v7.3.0
         with:
           version: '~> v2'
           args: release --clean
@@ -148,4 +148,17 @@ jobs:
           helm package . --version "$VERSION" --app-version "$VERSION"
           helm push "nexspence-${VERSION}.tgz" "oci://${REGISTRY}/${{ github.repository_owner }}/charts"
           echo "Pushed chart: oci://${REGISTRY}/${{ github.repository_owner }}/charts/nexspence:${VERSION}"
+
+  announce:
+    name: Announce the release
+    # The announcement goes out after the release, not after the tag: the tag
+    # exists ten minutes before the release does, and a channel message that
+    # links to a release that is not there yet is a broken promise.
+    needs: release
+    permissions:
+      contents: read
+    uses: ./.github/workflows/announce.yml
+    with:
+      tag: ${{ github.ref_name }}
+    secrets: inherit
 

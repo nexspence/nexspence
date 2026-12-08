@@ -66,13 +66,8 @@ func cmdServe() *cobra.Command {
 			repoproxy.SetLogger(log)
 			warnUnknownKeys(cfg, log)
 
-			// Install any server-wide outbound proxy default for upstream fetches.
-			// Per-repository proxy_config overrides these; when unset, env
-			// HTTP_PROXY/HTTPS_PROXY/NO_PROXY are honored by the guarded client.
-			if p := cfg.Proxy; p.HTTPProxy != "" || p.HTTPSProxy != "" || p.SOCKS5Proxy != "" || p.NoProxy != "" {
-				repoproxy.SetGlobalProxy(p.HTTPProxy, p.HTTPSProxy, p.SOCKS5Proxy, p.NoProxy, p.Username, p.Password)
-				log.Info("outbound proxy configured for upstream fetches",
-					"http", p.HTTPProxy != "", "https", p.HTTPSProxy != "", "socks5", p.SOCKS5Proxy != "")
+			if err := configureUpstreamProxy(cfg, log); err != nil {
+				return err
 			}
 			if err := checkStartupSecurity(cfg, log); err != nil {
 				return err
@@ -275,6 +270,22 @@ func cmdServe() *cobra.Command {
 
 	cmd.Flags().StringVarP(&cfgPath, "config", "c", "config.yaml", "Path to config file")
 	return cmd
+}
+
+func configureUpstreamProxy(cfg *config.Config, log logger.Logger) error {
+	// Install any server-wide outbound proxy default for upstream fetches.
+	// Per-repository proxy_config overrides these; when unset, env
+	// HTTP_PROXY/HTTPS_PROXY/NO_PROXY are honored by the guarded client.
+	if err := repoproxy.SetUpstreamConnLimits(cfg.Proxy.MaxConnsPerHost, cfg.Proxy.MaxInflightPerHost); err != nil {
+		log.Error("configure upstream limits", "error", err)
+		return fmt.Errorf("configure upstream limits: %w", err)
+	}
+	if p := cfg.Proxy; p.HTTPProxy != "" || p.HTTPSProxy != "" || p.SOCKS5Proxy != "" || p.NoProxy != "" {
+		repoproxy.SetGlobalProxy(p.HTTPProxy, p.HTTPSProxy, p.SOCKS5Proxy, p.NoProxy, p.Username, p.Password)
+		log.Info("outbound proxy configured for upstream fetches",
+			"http", p.HTTPProxy != "", "https", p.HTTPSProxy != "", "socks5", p.SOCKS5Proxy != "")
+	}
+	return nil
 }
 
 // warnUnknownKeys logs every config key and NEXSPENCE_* variable the server
@@ -772,6 +783,18 @@ func ensureBootstrapAdmin(
 	}
 
 	if existing == nil {
+		if !b.Recreate {
+			// A missing admin row on an instance that already has other users
+			// means the account was deleted on purpose — that is how it is
+			// retired. Recreating it would hand the account, and with it
+			// nx-admin, back to whoever knows the configured password, which on
+			// an instance that never changed it is the shipped default.
+			if others, lerr := userRepo.List(ctx, ""); lerr == nil && len(others) > 0 {
+				log.Warn("bootstrap: the admin account is missing and the instance already has users — not recreating it; set bootstrap.recreate=true to bring it back",
+					"username", b.AdminUsername)
+				return nil
+			}
+		}
 		// Create fresh admin user
 		u := &domain.User{
 			Username:     b.AdminUsername,

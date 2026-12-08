@@ -22,10 +22,16 @@ data:
   NEXSPENCE_OUTBOUND_ALLOWED_INTERNAL_CIDRS: {{ .allowedInternalCidrs | join "," | quote }}
   {{- end }}
   {{- end }}
+  NEXSPENCE_PROXY_MAX_CONNS_PER_HOST: {{ .Values.config.proxy.maxConnsPerHost | quote }}
+  NEXSPENCE_PROXY_MAX_INFLIGHT_PER_HOST: {{ .Values.config.proxy.maxInflightPerHost | quote }}
   NEXSPENCE_LOG_LEVEL: {{ .Values.config.logLevel | quote }}
   NEXSPENCE_LOG_FORMAT: {{ .Values.config.logFormat | quote }}
   NEXSPENCE_AUTH_JWT_EXPIRY_HOURS: {{ .Values.config.jwtExpiryHours | quote }}
   NEXSPENCE_AUTH_ALLOW_INSECURE_DEFAULTS: {{ .Values.config.allowInsecureDefaults | quote }}
+  # Answer Basic auth on the artifact endpoints with an API token only, so a
+  # domain password is never verified there and never ends up in a
+  # ~/.m2/settings.xml, a .npmrc, a `docker login` or a CI secret (#851).
+  NEXSPENCE_AUTH_REQUIRE_API_TOKEN_FOR_BASIC_AUTH: {{ .Values.config.requireApiTokenForBasicAuth | quote }}
   NEXSPENCE_BOOTSTRAP_ENABLED: {{ .Values.config.bootstrapEnabled | quote }}
   {{- if .Values.config.bootstrapEnabled }}
   {{- if not .Values.config.adminExistingSecret }}
@@ -35,6 +41,13 @@ data:
   NEXSPENCE_BOOTSTRAP_ADMIN_FIRST_NAME: {{ .Values.config.adminFirstName | quote }}
   {{- end }}
   NEXSPENCE_METRICS_PUBLIC: {{ .Values.config.metricsPublic | quote }}
+  # The limiter counts authenticated calls per user and anonymous calls per
+  # client address. The names are spelled from the config keys
+  # auth.rate_limit_enabled / _rps / _burst, which viper derives the env name
+  # from — a different spelling is ignored silently.
+  NEXSPENCE_AUTH_RATE_LIMIT_ENABLED: {{ .Values.config.rateLimitEnabled | quote }}
+  NEXSPENCE_AUTH_RATE_LIMIT_RPS: {{ .Values.config.rateLimitRps | quote }}
+  NEXSPENCE_AUTH_RATE_LIMIT_BURST: {{ .Values.config.rateLimitBurst | quote }}
   NEXSPENCE_DOCKER_SUBDOMAIN_CONNECTOR_ENABLED: {{ .Values.config.docker.subdomainConnector.enabled | quote }}
   NEXSPENCE_DOCKER_SUBDOMAIN_CONNECTOR_BASE_DOMAIN: {{ .Values.config.docker.subdomainConnector.baseDomain | quote }}
   {{- with .Values.config.helm.indexCacheTTL }}

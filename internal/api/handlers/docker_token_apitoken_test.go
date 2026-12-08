@@ -37,12 +37,12 @@ func newAPITokenExchange(t *testing.T, issuer handlers.TokenIssuer, scopes []str
 	require.NoError(t, err)
 
 	r := gin.New()
-	r.GET("/v2/token", handlers.DockerToken(issuer, userSvc, tokenSvc, true, 24*time.Hour, nil, nil))
-	r.GET("/v2/", handlers.DockerV2Auth(userSvc, tokenSvc, nil, nil))
+	r.GET("/v2/token", handlers.DockerToken(issuer, userSvc, tokenSvc, true, 24*time.Hour, nil, nil, false))
+	r.GET("/v2/", handlers.DockerV2Auth(userSvc, tokenSvc, nil, nil, false))
 	r.GET("/api/v1/me", handlers.AuthMiddleware(userSvc, tokenSvc, nil, nil), func(c *gin.Context) {
 		c.Status(http.StatusOK)
 	})
-	r.GET("/data", handlers.OptionalAuth(userSvc, tokenSvc, nil, nil), func(c *gin.Context) {
+	r.GET("/data", handlers.OptionalAuth(userSvc, tokenSvc, nil, nil, false), func(c *gin.Context) {
 		uid, _ := c.Get("userID")
 		tid, _ := c.Get("apiTokenID")
 		exp, _ := c.Get("apiTokenExpiresAt")

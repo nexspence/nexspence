@@ -169,6 +169,27 @@ kubectl rollout restart -n nexspence deployment/nexspence
 
 ---
 
+## Upstream limits
+
+The chart forwards these startup settings through its ConfigMap:
+
+| Helm value | Application key | Default | Meaning |
+| --- | --- | --- | --- |
+| `config.proxy.maxConnsPerHost` | `proxy.max_conns_per_host` | `64` | TCP connections per upstream host and transport; HTTP/2 streams share connections |
+| `config.proxy.maxInflightPerHost` | `proxy.max_inflight_per_host` | `32` | Concurrent upstream requests per host across direct and proxy clients, for HTTP/1.1 and HTTP/2 |
+
+For both values, **0 selects the default, not unlimited**; negative values are
+rejected. Limits apply independently per pod. For example:
+
+```yaml
+config:
+  proxy:
+    maxConnsPerHost: 64
+    maxInflightPerHost: 16
+```
+
+---
+
 ## Adding further local blob stores
 
 The chart mounts the blob PVC at `storage.local.mountPath` (default `/blobs`)
@@ -505,6 +526,31 @@ kubectl delete pvc -l app.kubernetes.io/instance=nexspence -n nexspence
 ```
 
 ---
+
+## Request rate limit
+
+The server limits request rates. Authenticated calls are counted per user, so
+several users behind one address (a corporate NAT, a CI runner) do not share a
+bucket; anonymous calls are counted per client address.
+
+The defaults mirror the server defaults (`50` requests/second, burst `100`).
+A package manager or a CI pipeline that legitimately bursts is best served by
+raising them:
+
+```bash
+helm upgrade nexspence oci://ghcr.io/nexspence/charts/nexspence \
+  --set config.rateLimitRps=200 \
+  --set config.rateLimitBurst=400
+```
+
+For a setting the chart does not model yet, `extraEnv` passes it straight to
+the container:
+
+```yaml
+extraEnv:
+  - name: NEXSPENCE_SOME_SETTING
+    value: "1"
+```
 
 ## Values Reference
 

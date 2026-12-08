@@ -89,6 +89,14 @@ auth:
   password_min_length: 8
   bcrypt_cost: 12
   token_max_days: 180
+  # Answer HTTP Basic auth on the artifact endpoints (/repository/*, /v2/*) with
+  # an API token only. A real LDAP or local password is refused there (401)
+  # instead of verified, so it can never be written into a ~/.m2/settings.xml,
+  # a .npmrc, a `docker login` or a CI secret. The Web UI and the management
+  # API still take the real password — that is where the tokens are created
+  # and revoked. Off by default; override via env:
+  # NEXSPENCE_AUTH_REQUIRE_API_TOKEN_FOR_BASIC_AUTH
+  require_api_token_for_basic_auth: false
   # Token-bucket throttle per authenticated user, or per client address for
   # anonymous calls. On by default: without it /api/v1/login is an unmetered
   # guessing surface that also burns a bcrypt (cost 12) per attempt. Independent
@@ -114,6 +122,11 @@ bootstrap:
   admin_password: "admin123"   # change this!
   admin_email:    "admin@example.com"
   admin_first_name: "Admin"
+  # The admin account is created on a fresh install and never again: on an
+  # instance that already has users, a missing admin row means the account
+  # was deleted on purpose and stays deleted. Set recreate: true to bring it
+  # back anyway.
+  recreate: false
 
 log:
   level: "info"   # debug | info | warn | error
@@ -187,6 +200,33 @@ docker:
 helm:
   index_cache_ttl: "5m"
 
+# The key that signs the checksum document of a hosted Terraform provider
+# version. The Terraform client verifies that signature against the key the
+# registry publishes, so a hosted provider is installable through the registry
+# protocol only when this is set. The file is the armored export of a private
+# key — `gpg --armor --export-secret-keys` — and it is a secret: keep it out
+# of the repository and readable by the account the instance runs as only.
+# A path that names a file that cannot be read or parsed stops the instance
+# from starting.
+# Env override: NEXSPENCE_TERRAFORM_SIGNING_KEY=/etc/nexspence/terraform-signing-key.asc
+terraform:
+  signing_key: ""
+
+# Proxy metadata that needs URL rewriting is buffered before serving. This cap
+# applies to both upstream downloads and cache reads (npm packuments, PyPI
+# indexes and NuGet metadata). Raise it for large packages such as vite; the
+# default remains 32 MiB. Must be positive; 0 does not disable the bound.
+# Larger values increase memory use per concurrent metadata request.
+# Env override: NEXSPENCE_PROXY_MAX_REWRITTEN_METADATA_BYTES=134217728 (128 MiB).
+proxy:
+  # TCP connections per upstream host and transport; HTTP/2 multiplexes streams.
+  # 0 means default (64), not unlimited; negative values are rejected.
+  max_conns_per_host: 64
+  # Concurrent upstream requests per host, shared by direct and proxy clients,
+  # for HTTP/1.1 and HTTP/2. 0 means default (32), not unlimited; negatives fail.
+  max_inflight_per_host: 32
+  max_rewritten_metadata_bytes: 33554432
+
 # Automatic vulnerability scanning.
 # Every upload is queued for a background scan; the queue is bounded and drops
 # rather than delaying an upload, so the periodic full re-scan below is also the
@@ -235,6 +275,10 @@ audit:
 # Env overrides: NEXSPENCE_LDAP_ENABLED, NEXSPENCE_LDAP_BIND_PASSWORD, etc.
 ldap:
   enabled: false
+  # Cache successful LDAP Basic-auth checks for this long (0 keeps every
+  # request live against LDAP). Directory password, lockout, and group changes
+  # can take effect up to this long later. Maximum: 1m.
+  basic_auth_cache_ttl: 0s
 
   # LDAP server address
   host: "ldap.example.com"

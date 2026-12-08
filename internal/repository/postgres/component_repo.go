@@ -66,7 +66,7 @@ func (r *componentRepo) ListByRepoNames(ctx context.Context, repoNames []string,
 		ORDER BY c.name, c.version
 		LIMIT $%d OFFSET $%d`, strings.Join(ph, ","), lim, off)
 
-	rows, err := r.db.Query(ctx, q, args...)
+	rows, err := lockDB(ctx, r.db).Query(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -94,7 +94,7 @@ func (r *componentRepo) ListByRepoNames(ctx context.Context, repoNames []string,
 }
 
 func (r *componentRepo) Get(ctx context.Context, id string) (*domain.Component, error) {
-	row := r.db.QueryRow(ctx, `
+	row := lockDB(ctx, r.db).QueryRow(ctx, `
 		SELECT c.id, c.repository_id, rep.name, c.format,
 		       c.group_id, c.name, c.version, c.tags,
 		       c.extra, c.last_downloaded, c.download_count, c.created_at
@@ -195,7 +195,7 @@ func (r *componentRepo) Search(ctx context.Context, p domain.SearchParams) (*dom
 		LIMIT $%d OFFSET $%d`, where, i, i+1)
 	args = append(args, limit+1, offset)
 
-	rows, err := r.db.Query(ctx, q, args...)
+	rows, err := lockDB(ctx, r.db).Query(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -225,31 +225,46 @@ func (r *componentRepo) Search(ctx context.Context, p domain.SearchParams) (*dom
 func (r *componentRepo) Create(ctx context.Context, c *domain.Component) error {
 	extraMap := c.Extra
 	if extraMap == nil {
+		extraMap = c.InitialExtra
+	}
+	if extraMap == nil {
 		extraMap = map[string]any{}
 	}
 	extra, _ := json.Marshal(extraMap)
 	// A nil Extra keeps an existing row's extra (#668): storing one more file of
 	// a release must not drop what was recorded for it. A row with no assets
 	// left is the exception — its extra describes deleted content (a tag
-	// deleted and pushed again, a package deleted and rebuilt), so it resets.
-	return r.db.QueryRow(ctx, `
+	// deleted and pushed again, a package deleted and rebuilt), so it resets
+	// to InitialExtra.
+	return lockDB(ctx, r.db).QueryRow(ctx, `
 		INSERT INTO components
 		  (repository_id, format, group_id, name, version, extra)
 		VALUES ($1, $2, $3, $4, $5, $6)
 		ON CONFLICT (repository_id, format, group_id, name, version) DO UPDATE
 		  SET extra = CASE
-		        WHEN $7::boolean THEN EXCLUDED.extra
 		        WHEN NOT EXISTS (SELECT 1 FROM assets a WHERE a.component_id = components.id) THEN EXCLUDED.extra
+		        WHEN $7::boolean THEN EXCLUDED.extra || COALESCE(
+		          (SELECT jsonb_object_agg(e.key, e.value) FROM jsonb_each(components.extra) AS e
+		            WHERE e.key = ANY($8::text[])), '{}'::jsonb)
 		        ELSE components.extra
 		      END,
 		      updated_at = NOW()
 		RETURNING id, created_at`,
-		c.RepositoryID, c.Format, c.Group, c.Name, c.Version, extra, c.Extra != nil,
+		c.RepositoryID, c.Format, c.Group, c.Name, c.Version, extra, c.Extra != nil, keepKeys(c.KeepExtraKeys),
 	).Scan(&c.ID, &c.CreatedAt)
 }
 
+// keepKeys is the text[] parameter for KeepExtraKeys; never NULL, so ANY()
+// matches nothing rather than erroring.
+func keepKeys(keys []string) []string {
+	if keys == nil {
+		return []string{}
+	}
+	return keys
+}
+
 func (r *componentRepo) Delete(ctx context.Context, id string) error {
-	_, err := r.db.Exec(ctx, `DELETE FROM components WHERE id = $1`, id)
+	_, err := lockDB(ctx, r.db).Exec(ctx, `DELETE FROM components WHERE id = $1`, id)
 	return err
 }
 
@@ -258,7 +273,7 @@ func (r *componentRepo) UpdateExtra(ctx context.Context, id string, extra map[st
 	if err != nil {
 		return err
 	}
-	_, err = r.db.Exec(ctx,
+	_, err = lockDB(ctx, r.db).Exec(ctx,
 		`UPDATE components SET extra = COALESCE(extra, '{}'::jsonb) || $2::jsonb, updated_at = NOW() WHERE id = $1`,
 		id, b,
 	)
@@ -269,19 +284,68 @@ func (r *componentRepo) SetTags(ctx context.Context, id string, tags []string) e
 	if tags == nil {
 		tags = []string{}
 	}
-	_, err := r.db.Exec(ctx,
+	_, err := lockDB(ctx, r.db).Exec(ctx,
 		`UPDATE components SET tags = $2, updated_at = NOW() WHERE id = $1`,
 		id, tags,
 	)
 	return err
 }
 
-func (r *componentRepo) ListDockerBrowseRows(ctx context.Context, repoNames []string, maxRows int) ([]domain.DockerBrowseRow, error) {
+// ListDockerBrowseImageNames returns one row per image name, with the smallest
+// asset path among that image's components as its sample path.
+//
+// One row per COMPONENT is what this query used to return, and a repository of
+// any size holds more components than one response can carry: the cut that
+// followed fell BEFORE the RBAC filter, so a caller whose content selector
+// covered one namespace saw an empty tree over the images it may read (#777).
+// The name level counts IMAGES, and the components of one image all live
+// under the same path, so one sample path per image decides what the caller
+// may see.
+func (r *componentRepo) ListDockerBrowseImageNames(ctx context.Context, repoNames []string) ([]domain.DockerBrowseRow, error) {
 	if len(repoNames) == 0 {
 		return nil, nil
 	}
-	if maxRows <= 0 || maxRows > 5000 {
-		maxRows = 3000
+	ph := make([]string, len(repoNames))
+	args := make([]any, 0, len(repoNames))
+	for i, n := range repoNames {
+		ph[i] = fmt.Sprintf("$%d", i+1)
+		args = append(args, n)
+	}
+	// MIN over the image's assets: the smallest path is enough to place the
+	// image in the tree, and an image whose components carry no asset at all
+	// reports the empty path — visible only to a caller whose privilege says
+	// nothing about paths.
+	q := fmt.Sprintf(`
+		SELECT c.name AS image_name,
+		       COALESCE(MIN(NULLIF(a.path, '')), '') AS sample_path
+		FROM components c
+		JOIN repositories rep ON rep.id = c.repository_id
+		LEFT JOIN assets a ON a.component_id = c.id
+		WHERE rep.name IN (%s) AND lower(trim(rep.format)) IN ('docker', 'oci')
+		GROUP BY c.name
+		ORDER BY c.name`, strings.Join(ph, ","))
+	rows, err := lockDB(ctx, r.db).Query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []domain.DockerBrowseRow
+	for rows.Next() {
+		var row domain.DockerBrowseRow
+		if err := rows.Scan(&row.ImageName, &row.SamplePath); err != nil {
+			return nil, err
+		}
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
+// ListDockerBrowseImageRows returns the components of ONE image: its tags,
+// manifests and blobs, with one asset path per row.
+func (r *componentRepo) ListDockerBrowseImageRows(ctx context.Context, repoNames []string, image string) ([]domain.DockerBrowseRow, error) {
+	if len(repoNames) == 0 {
+		return nil, nil
 	}
 	ph := make([]string, len(repoNames))
 	args := make([]any, 0, len(repoNames)+1)
@@ -289,8 +353,8 @@ func (r *componentRepo) ListDockerBrowseRows(ctx context.Context, repoNames []st
 		ph[i] = fmt.Sprintf("$%d", i+1)
 		args = append(args, n)
 	}
-	lim := len(args) + 1
-	args = append(args, maxRows)
+	imagePos := len(args) + 1
+	args = append(args, image)
 	// oci_artifact_type is grouped, not aggregated: it belongs to the component,
 	// and c.id — the components primary key — is already in the GROUP BY, so one
 	// value per group is all there is. Components pushed before that metadata
@@ -302,11 +366,10 @@ func (r *componentRepo) ListDockerBrowseRows(ctx context.Context, repoNames []st
 		FROM components c
 		JOIN repositories rep ON rep.id = c.repository_id
 		LEFT JOIN assets a ON a.component_id = c.id
-		WHERE rep.name IN (%s) AND lower(trim(rep.format)) IN ('docker', 'oci')
+		WHERE rep.name IN (%s) AND lower(trim(rep.format)) IN ('docker', 'oci') AND c.name = $%d
 		GROUP BY c.id, c.name, c.version, c.extra
-		ORDER BY c.name, c.version
-		LIMIT $%d`, strings.Join(ph, ","), lim)
-	rows, err := r.db.Query(ctx, q, args...)
+		ORDER BY c.version`, strings.Join(ph, ","), imagePos)
+	rows, err := lockDB(ctx, r.db).Query(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -353,7 +416,7 @@ func (r *componentRepo) ListOCIReferrers(ctx context.Context, repoNames []string
 	}
 	q += " ORDER BY c.name, c.version"
 
-	rows, err := r.db.Query(ctx, q, args...)
+	rows, err := lockDB(ctx, r.db).Query(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -371,7 +434,7 @@ func (r *componentRepo) ListOCIReferrers(ctx context.Context, repoNames []string
 }
 
 func (r *componentRepo) DeleteOrphans(ctx context.Context, repoName string) error {
-	_, err := r.db.Exec(ctx, `
+	_, err := lockDB(ctx, r.db).Exec(ctx, `
 		DELETE FROM components c
 		WHERE c.id IN (
 			SELECT c2.id

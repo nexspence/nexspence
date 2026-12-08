@@ -15,6 +15,8 @@ type RepositoryRepo interface {
 	Get(ctx context.Context, name string) (*domain.Repository, error)
 	GetByID(ctx context.Context, id string) (*domain.Repository, error)
 	Create(ctx context.Context, r *domain.Repository) error
+	// Update and Delete also move updated_at of every group listing the
+	// repository: what the group serves changes with its member (#728).
 	Update(ctx context.Context, r *domain.Repository) error
 	Delete(ctx context.Context, name string) error
 	// ListNamesByCleanupPolicyID returns repository names that reference the policy.
@@ -32,13 +34,25 @@ type ComponentRepo interface {
 	ListByRepoNames(ctx context.Context, repoNames []string, limit int, offset int) (*domain.Page[domain.Component], error)
 	Get(ctx context.Context, id string) (*domain.Component, error)
 	Search(ctx context.Context, p domain.SearchParams) (*domain.Page[domain.Component], error)
-	// ListDockerBrowseRows returns components of both OCI Distribution formats — docker
-	// and oci — with one asset path per row (for Tags vs Manifests vs Blobs).
-	ListDockerBrowseRows(ctx context.Context, repoNames []string, maxRows int) ([]domain.DockerBrowseRow, error)
+	// ListDockerBrowseImageNames returns one row per IMAGE name of the given
+	// repositories, with a sample asset path for the RBAC filter. The name
+	// level of the Docker tree counts images, not components: a repository of
+	// any size holds more components than one response can carry, and a cut
+	// applied before the filter leaves a path-scoped caller with an empty tree
+	// over the images it may read (#777).
+	ListDockerBrowseImageNames(ctx context.Context, repoNames []string) ([]domain.DockerBrowseRow, error)
+	// ListDockerBrowseImageRows returns the browse rows of ONE image — its
+	// tags, manifests and blobs — with one asset path per row (for Tags vs
+	// Manifests vs Blobs).
+	ListDockerBrowseImageRows(ctx context.Context, repoNames []string, image string) ([]domain.DockerBrowseRow, error)
 	// Create upserts on (repository, format, group, name, version). On conflict
 	// a non-nil Extra (even an empty map) replaces the stored extra; a nil Extra
 	// leaves it as it is (#668), unless the component has no assets left, in
-	// which case it is reset.
+	// which case it is reset to InitialExtra (empty when nil). A new row gets
+	// Extra, or InitialExtra when Extra is nil. When a non-nil Extra replaces
+	// the stored extra of a component that still has assets, the stored values
+	// of KeepExtraKeys are kept, in the same statement; one with no assets left
+	// describes deleted content and keeps nothing.
 	Create(ctx context.Context, c *domain.Component) error
 	Delete(ctx context.Context, id string) error
 	// UpdateExtra merges JSON into components.extra (e.g. scan_result).
@@ -77,9 +91,9 @@ type AssetRepo interface {
 	// WithBlobKeyLock serializes every caller that wants to read-then-act on a
 	// given blob key (count references, physically delete, register a new
 	// reference). Any other WithBlobKeyLock caller for the same key — same
-	// process or not — blocks until fn returns. fn's own reads and writes go
-	// through the repo's normal connections: the guarantee is mutual exclusion,
-	// not that fn's effects share one transaction.
+	// process or not — blocks until fn returns. fn must use the supplied context
+	// for nested locks and repository calls, synchronously within the callback.
+	// The guarantee is mutual exclusion, not a transaction around fn's effects.
 	WithBlobKeyLock(ctx context.Context, blobKey string, fn func(ctx context.Context) error) error
 	// TouchLastModified sets last_modified = NOW() for the asset. The proxy cache
 	// uses last_modified as the "last validated" timestamp for metadata freshness:
@@ -115,6 +129,10 @@ type AssetRepo interface {
 	// ListRawAssetPaths returns raw asset paths (not directory-expanded) for
 	// the given repository. Used by format-specific path transformations (e.g. Docker).
 	ListRawAssetPaths(ctx context.Context, repoName string) ([]string, error)
+	// LastDeletedAt is when an asset was last deleted from repoName, by any
+	// path; zero when none was since this was recorded (#728). A failed
+	// lookup is an error, never zero.
+	LastDeletedAt(ctx context.Context, repoName string) (time.Time, error)
 	// ListByRepoAndPath returns all assets in repoName whose path starts with pathPrefix.
 	// Use pathPrefix="" to list all assets in the repo.
 	ListByRepoAndPath(ctx context.Context, repoName, pathPrefix string) ([]domain.Asset, error)
@@ -215,6 +233,11 @@ type UserRepo interface {
 	// invalidating any JWT issued before this call (used on disable, password
 	// change, and role change).
 	BumpTokensValidAfter(ctx context.Context, userID string) error
+	// SetExternalID records the identity the IdP vouches for the account:
+	// the OIDC `sub` claim or the SAML NameID. It is the immutable half of
+	// the login, the username being the mutable one, and it is what keeps a
+	// recycled username from handing an account to a new principal.
+	SetExternalID(ctx context.Context, userID, externalID string) error
 	// SetOIDCTokens stores id_token and refresh_token for an OIDC user.
 	// Pass empty strings to clear both columns (e.g. on logout).
 	SetOIDCTokens(ctx context.Context, userID string, idToken, refreshToken string) error

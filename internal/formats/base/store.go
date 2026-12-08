@@ -266,17 +266,22 @@ func RegisterStoredBlob(ctx context.Context, d formats.Deps, repo *domain.Reposi
 		name = strings.TrimPrefix(filePath, "/")
 	}
 	comp := &domain.Component{
-		RepositoryID: repo.ID,
-		Repository:   repo.Name,
-		Format:       string(repo.Format),
-		Group:        coords.Group,
-		Name:         name,
-		Version:      version,
+		RepositoryID:  repo.ID,
+		Repository:    repo.Name,
+		Format:        string(repo.Format),
+		Group:         coords.Group,
+		Name:          name,
+		Version:       version,
+		InitialExtra:  coords.Extra,
+		KeepExtraKeys: coords.KeepExtra,
 	}
 	if contentReplaced(ctx, d, comp, prev, sha256sum) {
 		// The metadata described bytes this write replaces — a re-pushed tag, a
 		// redeployed SNAPSHOT. Start over; the handler records the new content's.
 		comp.Extra = map[string]any{}
+		for k, v := range coords.Extra {
+			comp.Extra[k] = v
+		}
 	}
 
 	asset := &domain.Asset{
@@ -589,12 +594,22 @@ func StorePinnedCopy(ctx context.Context, d formats.Deps, repo *domain.Repositor
 	return asset, nil
 }
 
+// notFoundMessage names the artifact that is missing.
+//
+// The path a handler passes already starts with a slash, so joining the two
+// with one more wrote "yum-hosted//Packages/…" — a path that is not the one
+// the client asked for, and that a reader has to work out before they can
+// trust it.
+func notFoundMessage(repoName, filePath string) string {
+	return "not found: " + strings.TrimSuffix(repoName, "/") + "/" + strings.TrimPrefix(filePath, "/")
+}
+
 // FetchArtifact retrieves a blob from storage and increments download count.
 func FetchArtifact(ctx context.Context, d formats.Deps, repoName, filePath string,
 ) (io.ReadCloser, *domain.Asset, error) {
 	asset, err := d.Assets.GetByPath(ctx, repoName, filePath)
 	if errors.Is(err, repository.ErrNotFound) {
-		return nil, nil, fmt.Errorf("not found: %s/%s", repoName, filePath)
+		return nil, nil, errors.New(notFoundMessage(repoName, filePath))
 	}
 	if err != nil {
 		return nil, nil, err
@@ -748,6 +763,16 @@ type Coords struct {
 	Group   string // e.g. Maven groupId, npm scope, Go module path
 	Name    string // package/artifact/chart name
 	Version string // semantic version
+	// Extra is recorded on the component together with the file, when the
+	// component starts over: a new one, one with no file left, or one whose
+	// content this write replaces. An existing component keeps its extra.
+	// A handler that knows the metadata before storing sets it here, so the
+	// file is never visible without it.
+	Extra map[string]any
+	// KeepExtra are extra keys a content replacement keeps: they describe
+	// where the component is listed rather than the bytes replaced. They are
+	// kept by the upsert itself, so a concurrent change to them is not undone.
+	KeepExtra []string
 }
 
 // CheckQuota verifies that writing `size` bytes for repo won't exceed the repository or

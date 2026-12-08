@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -51,8 +52,31 @@ func TestApt_GroupIndexSourcePath(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "/dists/focal/InRelease", src)
 
-	_, ok = h.GroupIndexSourcePath("/dists/focal/Release.gpg")
-	assert.False(t, ok, "a detached signature needs a key, so it stays on plain fan-out")
+	src, ok = h.GroupIndexSourcePath("/dists/focal/Release.gpg")
+	require.True(t, ok)
+	assert.Equal(t, "/dists/focal/Release", src, "sign the group's rebuilt Release")
+	_, ok = h.GroupIndexSourcePath("/dists/focal/main/binary-amd64/Packages.xz")
+	assert.False(t, ok, "unsupported encodings are rejected by the local group reader")
+}
+
+// An APT group's members are upstream archives, and one archive being down is
+// an everyday event: a member whose upstream failed contributes nothing, and
+// it must not decide what the group serves (#848).
+func TestApt_GroupIndexMemberFailureIsNeverFatal(t *testing.T) {
+	h := apt.New(formats.Deps{})
+	for _, status := range []int{http.StatusNotFound, http.StatusBadGateway, http.StatusServiceUnavailable} {
+		assert.False(t, h.GroupIndexMemberFailureIsFatal("/dists/focal/main/binary-amd64/Packages", status),
+			"a member that could not answer must not fail the whole group")
+	}
+}
+
+// APT's merge failures stay fatal: a merge that cannot be completed is a 502,
+// never a degradation to one member's raw document, whose checksums and
+// signature describe that member and not the group.
+func TestApt_GroupIndexMergeFailureIsFatal(t *testing.T) {
+	h := apt.New(formats.Deps{})
+	assert.True(t, h.GroupIndexMergeFailureIsFatal("/dists/focal/Release"))
+	assert.True(t, h.GroupIndexMergeFailureIsFatal("/dists/focal/main/binary-amd64/Packages"))
 }
 
 func TestApt_MergeGroupIndex_UnionsStanzas(t *testing.T) {
@@ -304,5 +328,47 @@ func TestApt_MergeRelease_SkipsBinaryAllWhenNoMemberDeclaresIt(t *testing.T) {
 	require.NotEmpty(t, asked)
 	for _, p := range asked {
 		assert.NotContains(t, p, "binary-all", "no member publishes binary-all")
+	}
+}
+
+// Dropping the member with the newest Date must not make the group's Release
+// older than the one a client cached (#728): the group's last configuration
+// change is a floor.
+func TestApt_MergeRelease_DateNotBeforeTheGroupsLastChange(t *testing.T) {
+	group := testutil.SimpleRepo("g", "apt")
+	group.UpdatedAt = time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
+	h := apt.New(formats.Deps{Repos: testutil.NewRepoRepo(group)})
+	fetch := func(string) ([]byte, error) { return []byte("Package: x\n"), nil }
+
+	body, _, err := h.MergeGroupIndexWithFetch("g", "/dists/focal/Release", releaseParts(), fetch)
+	require.NoError(t, err)
+	assert.Contains(t, string(body), "Date: Tue, 01 Sep 2026 12:00:00 UTC", "later than every member's")
+
+	group.UpdatedAt = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	h = apt.New(formats.Deps{Repos: testutil.NewRepoRepo(group)})
+	body, _, err = h.MergeGroupIndexWithFetch("g", "/dists/focal/Release", releaseParts(), fetch)
+	require.NoError(t, err)
+	assert.Contains(t, string(body), "Date: Wed, 05 Aug 2026 11:00:00 UTC", "the members' newest otherwise")
+}
+
+func TestApt_GroupDetachedSignatureUsesGroupKey(t *testing.T) {
+	groupRepo, ring := signedRepo(t, "g")
+	h := apt.New(formats.Deps{Repos: testutil.NewRepoRepo(groupRepo)})
+	fetch := func(string) ([]byte, error) { return []byte(stanzaCurl), nil }
+
+	release, _, err := h.MergeGroupIndexWithFetch("g", "/dists/focal/Release", releaseParts(), fetch)
+	require.NoError(t, err)
+	sig, ct, err := h.MergeGroupIndexWithFetch("g", "/dists/focal/Release.gpg", releaseParts(), fetch)
+	require.NoError(t, err)
+	assert.Equal(t, "application/pgp-signature", ct)
+	_, err = openpgp.CheckArmoredDetachedSignature(ring, bytes.NewReader(release), bytes.NewReader(sig), nil)
+	require.NoError(t, err)
+}
+
+func TestApt_GroupRejectsCorruptCompressedIndex(t *testing.T) {
+	h := apt.New(formats.Deps{})
+	for _, suffix := range []string{".xz", ".gz"} {
+		_, err := h.DecodeGroupIndexMember("/dists/focal/main/binary-amd64/Packages"+suffix, []byte("corrupt"))
+		require.Error(t, err)
 	}
 }

@@ -301,6 +301,89 @@ func TestComponentRepo_Create_NilExtraNewRowIsEmptyObject(t *testing.T) {
 	}
 }
 
+// InitialExtra is what a component starts with when Extra is nil: on a new
+// row, and on a row with no assets left; a row that holds assets keeps its own
+// (covered with an asset by TestComponentRepo_Create_Upsert_NilExtraKeepsExisting).
+func TestComponentRepo_Create_InitialExtraStartsTheComponent(t *testing.T) {
+	pool := pgtest.Pool(t)
+	pgtest.Truncate(t, pool, "blob_stores", "repositories")
+	ctx := context.Background()
+
+	p := makeCompParent(t, ctx, "cr_initial")
+	repo := NewComponentRepo(pool)
+	c := &domain.Component{RepositoryID: p.RepositoryID, Format: "apt", Group: "amd64", Name: "acme", Version: "1.0",
+		InitialExtra: map[string]any{"apt_suites": []string{"one"}}}
+	if err := repo.Create(ctx, c); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	got, err := repo.Get(ctx, c.ID)
+	if err != nil || got == nil {
+		t.Fatalf("Get: err=%v got=%v", err, got)
+	}
+	if suites, _ := got.Extra["apt_suites"].([]any); len(suites) != 1 || suites[0] != "one" {
+		t.Errorf("a new row starts with InitialExtra, got %v", got.Extra)
+	}
+
+	again := &domain.Component{RepositoryID: p.RepositoryID, Format: "apt", Group: "amd64", Name: "acme", Version: "1.0",
+		InitialExtra: map[string]any{"apt_suites": []string{"two"}}}
+	if err := repo.Create(ctx, again); err != nil {
+		t.Fatalf("Create again: %v", err)
+	}
+	got, _ = repo.Get(ctx, c.ID)
+	if suites, _ := got.Extra["apt_suites"].([]any); len(suites) != 1 || suites[0] != "two" {
+		t.Errorf("a row with no assets starts over with InitialExtra, got %v", got.Extra)
+	}
+}
+
+// A non-nil Extra replaces the stored extra but keeps KeepExtraKeys, in the
+// same statement, while the component holds assets; a key the row does not
+// have is simply absent. A component with no assets left keeps nothing: its
+// record describes deleted content.
+func TestComponentRepo_Create_KeepExtraKeysOnReplace(t *testing.T) {
+	pool := pgtest.Pool(t)
+	pgtest.Truncate(t, pool, "blob_stores", "repositories")
+	ctx := context.Background()
+
+	p := makeCompParent(t, ctx, "cr_keep_keys")
+	repo := NewComponentRepo(pool)
+	c := &domain.Component{RepositoryID: p.RepositoryID, Format: "apt", Group: "amd64", Name: "acme", Version: "1.0",
+		Extra: map[string]any{"deb_control": "old", "apt_suites": []string{"one"}, "scan": "x"}}
+	if err := repo.Create(ctx, c); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	asset := &domain.Asset{
+		ComponentID: c.ID, RepositoryID: p.RepositoryID, Path: "/pool/main/acme_1.0_amd64.deb",
+		BlobStoreID: p.BlobStoreID, BlobKey: "bk_keep_keys", SizeBytes: 1, ContentType: "application/octet-stream",
+	}
+	if err := NewAssetRepo(pool).Create(ctx, asset); err != nil {
+		t.Fatalf("Create asset: %v", err)
+	}
+	replace := func(extra map[string]any) map[string]any {
+		t.Helper()
+		again := &domain.Component{RepositoryID: p.RepositoryID, Format: "apt", Group: "amd64", Name: "acme", Version: "1.0",
+			Extra: extra, KeepExtraKeys: []string{"apt_suites", "absent"}}
+		if err := repo.Create(ctx, again); err != nil {
+			t.Fatalf("Create again: %v", err)
+		}
+		got, _ := repo.Get(ctx, c.ID)
+		return got.Extra
+	}
+
+	got := replace(map[string]any{"deb_control": "new"})
+	suites, _ := got["apt_suites"].([]any)
+	if got["deb_control"] != "new" || len(suites) != 1 || suites[0] != "one" || got["scan"] != nil || len(got) != 2 {
+		t.Errorf("want deb_control=new and the kept apt_suites only, got %v", got)
+	}
+
+	if err := NewAssetRepo(pool).Delete(ctx, asset.ID); err != nil {
+		t.Fatalf("Delete asset: %v", err)
+	}
+	got = replace(map[string]any{"deb_control": "newer"})
+	if got["deb_control"] != "newer" || got["apt_suites"] != nil || len(got) != 1 {
+		t.Errorf("a component with no assets left keeps nothing, got %v", got)
+	}
+}
+
 // ── Get (by ID) ───────────────────────────────────────────────────────────────
 
 func TestComponentRepo_Get_NotFoundReturnsNil(t *testing.T) {
@@ -1410,9 +1493,9 @@ func TestComponentRepo_Search_OversizedLimitClampsUpNotDown(t *testing.T) {
 	}
 }
 
-// ── ListDockerBrowseRows ──────────────────────────────────────────────────────
+// ── ListDockerBrowseImageNames / ListDockerBrowseImageRows ─────────────────────
 
-func TestComponentRepo_ListDockerBrowseRows_ReturnsDockerComponents(t *testing.T) {
+func TestComponentRepo_ListDockerBrowseImageRows_ReturnsDockerComponents(t *testing.T) {
 	pool := pgtest.Pool(t)
 	pgtest.Truncate(t, pool, "blob_stores", "repositories")
 	ctx := context.Background()
@@ -1458,20 +1541,32 @@ func TestComponentRepo_ListDockerBrowseRows_ReturnsDockerComponents(t *testing.T
 		}
 	}
 
-	rows, err := repo.ListDockerBrowseRows(ctx, []string{"docker-browse-repo"}, 100)
+	// The name level counts IMAGES, the image level the components of one.
+	names, err := repo.ListDockerBrowseImageNames(ctx, []string{"docker-browse-repo"})
 	if err != nil {
-		t.Fatalf("ListDockerBrowseRows: %v", err)
+		t.Fatalf("ListDockerBrowseImageNames: %v", err)
 	}
-	if len(rows) != 3 {
-		t.Errorf("expected 3 rows, got %d", len(rows))
+	if len(names) != 2 {
+		t.Errorf("expected 2 image names, got %d", len(names))
+	}
+	if names[0].ImageName != "nginx" || names[1].ImageName != "redis" {
+		t.Errorf("expected the names nginx and redis, got %q and %q", names[0].ImageName, names[1].ImageName)
+	}
+
+	rows, err := repo.ListDockerBrowseImageRows(ctx, []string{"docker-browse-repo"}, "nginx")
+	if err != nil {
+		t.Fatalf("ListDockerBrowseImageRows: %v", err)
+	}
+	if len(rows) != 2 {
+		t.Errorf("expected 2 rows for the image nginx, got %d", len(rows))
 	}
 	// Verify fields
 	for _, row := range rows {
 		if row.ComponentID == "" {
 			t.Error("ComponentID must not be empty")
 		}
-		if row.ImageName == "" {
-			t.Error("ImageName must not be empty")
+		if row.ImageName != "nginx" {
+			t.Errorf("ImageName must be the image asked for, got %q", row.ImageName)
 		}
 		if row.Version == "" {
 			t.Error("Version must not be empty")
@@ -1481,7 +1576,7 @@ func TestComponentRepo_ListDockerBrowseRows_ReturnsDockerComponents(t *testing.T
 
 // An oci repository speaks the same OCI Distribution protocol as a docker one,
 // so its components must appear in the registry browse rows too.
-func TestComponentRepo_ListDockerBrowseRows_ReturnsOCIComponents(t *testing.T) {
+func TestComponentRepo_ListDockerBrowseImageRows_ReturnsOCIComponents(t *testing.T) {
 	pool := pgtest.Pool(t)
 	pgtest.Truncate(t, pool, "blob_stores", "repositories")
 	ctx := context.Background()
@@ -1518,9 +1613,9 @@ func TestComponentRepo_ListDockerBrowseRows_ReturnsOCIComponents(t *testing.T) {
 		t.Fatalf("Create component: %v", err)
 	}
 
-	rows, err := repo.ListDockerBrowseRows(ctx, []string{"oci-browse-repo"}, 100)
+	rows, err := repo.ListDockerBrowseImageRows(ctx, []string{"oci-browse-repo"}, "charts/nginx")
 	if err != nil {
-		t.Fatalf("ListDockerBrowseRows: %v", err)
+		t.Fatalf("ListDockerBrowseImageRows: %v", err)
 	}
 	if len(rows) != 1 {
 		t.Fatalf("expected 1 row for an oci repository, got %d", len(rows))
@@ -1533,7 +1628,7 @@ func TestComponentRepo_ListDockerBrowseRows_ReturnsOCIComponents(t *testing.T) {
 // The browse tree names the kind of each artifact, and the only record of that
 // is oci_artifact_type on the component. A row that dropped it would leave the
 // UI unable to tell a chart from an image.
-func TestComponentRepo_ListDockerBrowseRows_CarriesArtifactType(t *testing.T) {
+func TestComponentRepo_ListDockerBrowseImageRows_CarriesArtifactType(t *testing.T) {
 	pool := pgtest.Pool(t)
 	pgtest.Truncate(t, pool, "blob_stores", "repositories")
 	ctx := context.Background()
@@ -1581,9 +1676,9 @@ func TestComponentRepo_ListDockerBrowseRows_CarriesArtifactType(t *testing.T) {
 		t.Fatalf("Create legacy component: %v", err)
 	}
 
-	rows, err := repo.ListDockerBrowseRows(ctx, []string{"oci-arttype-repo"}, 100)
+	rows, err := repo.ListDockerBrowseImageRows(ctx, []string{"oci-arttype-repo"}, "charts/nginx")
 	if err != nil {
-		t.Fatalf("ListDockerBrowseRows: %v", err)
+		t.Fatalf("ListDockerBrowseImageRows: %v", err)
 	}
 	byName := map[string]domain.DockerBrowseRow{}
 	for _, row := range rows {
@@ -1592,27 +1687,35 @@ func TestComponentRepo_ListDockerBrowseRows_CarriesArtifactType(t *testing.T) {
 	if got := byName["charts/nginx"].ArtifactType; got != "application/vnd.cncf.helm.config.v1+json" {
 		t.Errorf("chart row lost its artifact type: got %q", got)
 	}
-	if got := byName["legacy/app"].ArtifactType; got != "" {
+
+	legacyRows, err := repo.ListDockerBrowseImageRows(ctx, []string{"oci-arttype-repo"}, "legacy/app")
+	if err != nil {
+		t.Fatalf("ListDockerBrowseImageRows: %v", err)
+	}
+	if len(legacyRows) != 1 {
+		t.Fatalf("expected 1 row for the image legacy/app, got %d", len(legacyRows))
+	}
+	if got := legacyRows[0].ArtifactType; got != "" {
 		t.Errorf("a component with no OCI metadata must report no artifact type, got %q", got)
 	}
 }
 
-func TestComponentRepo_ListDockerBrowseRows_EmptyRepoNamesReturnsNil(t *testing.T) {
+func TestComponentRepo_ListDockerBrowseImageNames_EmptyRepoNamesReturnsNil(t *testing.T) {
 	pool := pgtest.Pool(t)
 	pgtest.Truncate(t, pool, "blob_stores", "repositories")
 	ctx := context.Background()
 	repo := NewComponentRepo(pool)
 
-	rows, err := repo.ListDockerBrowseRows(ctx, []string{}, 100)
+	rows, err := repo.ListDockerBrowseImageNames(ctx, []string{})
 	if err != nil {
-		t.Fatalf("ListDockerBrowseRows(empty): %v", err)
+		t.Fatalf("ListDockerBrowseImageNames(empty): %v", err)
 	}
 	if rows != nil {
 		t.Errorf("expected nil for empty repo names, got %v", rows)
 	}
 }
 
-func TestComponentRepo_ListDockerBrowseRows_NonDockerRepoExcluded(t *testing.T) {
+func TestComponentRepo_ListDockerBrowseImageNames_NonDockerRepoExcluded(t *testing.T) {
 	pool := pgtest.Pool(t)
 	pgtest.Truncate(t, pool, "blob_stores", "repositories")
 	ctx := context.Background()
@@ -1631,12 +1734,91 @@ func TestComponentRepo_ListDockerBrowseRows_NonDockerRepoExcluded(t *testing.T) 
 		t.Fatalf("Create: %v", err)
 	}
 
-	rows, err := repo.ListDockerBrowseRows(ctx, []string{p.RepoName}, 100)
+	rows, err := repo.ListDockerBrowseImageNames(ctx, []string{p.RepoName})
 	if err != nil {
-		t.Fatalf("ListDockerBrowseRows: %v", err)
+		t.Fatalf("ListDockerBrowseImageNames: %v", err)
 	}
 	if len(rows) != 0 {
 		t.Errorf("expected 0 rows for non-docker repo, got %d", len(rows))
+	}
+}
+
+// A repository of any size holds more components than one response can carry.
+// The name level counts IMAGES, so every image is still listed: the cut that
+// used to fall here — 3000 component rows, before the RBAC filter — left the
+// images after it invisible, and a path-scoped caller with an empty tree (#777).
+func TestComponentRepo_ListDockerBrowseImageNames_MoreComponentsThanTheOldCut(t *testing.T) {
+	pool := pgtest.Pool(t)
+	pgtest.Truncate(t, pool, "blob_stores", "repositories")
+	ctx := context.Background()
+
+	// A Docker-format repository: the browse queries look at docker and oci
+	// repositories only.
+	bsRepo := NewBlobStoreRepo(pool)
+	bs := &domain.BlobStore{
+		Name:   "docker_big_bs",
+		Type:   "local",
+		Config: map[string]any{"path": "/data/docker_big"},
+	}
+	if err := bsRepo.Create(ctx, bs); err != nil {
+		t.Fatalf("Create blob store: %v", err)
+	}
+	rRepo := NewRepositoryRepo(pool)
+	r := &domain.Repository{
+		Name:        "docker-big-repo",
+		Format:      domain.FormatDocker,
+		Type:        domain.TypeHosted,
+		BlobStoreID: &bs.ID,
+		Online:      true,
+	}
+	if err := rRepo.Create(ctx, r); err != nil {
+		t.Fatalf("Create docker repo: %v", err)
+	}
+
+	repo := NewComponentRepo(pool)
+	assets := NewAssetRepo(pool)
+
+	const images, componentsPerImage = 330, 10
+	for i := 0; i < images; i++ {
+		name := fmt.Sprintf("a-img-%03d", i)
+		var first domain.Component
+		for j := 0; j < componentsPerImage; j++ {
+			c := &domain.Component{
+				RepositoryID: r.ID,
+				Format:       "docker",
+				Name:         name,
+				Version:      fmt.Sprintf("sha256:%s-%d", name, j),
+			}
+			if err := repo.Create(ctx, c); err != nil {
+				t.Fatalf("Create %s: %v", name, err)
+			}
+			if j == 0 {
+				first = *c
+			}
+		}
+		// One asset per image, hung on one of its components: the sample path
+		// the RBAC filter reads comes from the assets of the image.
+		if err := assets.Create(ctx, &domain.Asset{
+			ComponentID:  first.ID,
+			RepositoryID: r.ID,
+			BlobStoreID:  bs.ID,
+			BlobKey:      "sha256:" + name,
+			Path:         fmt.Sprintf("/manifests/%s/latest", name),
+		}); err != nil {
+			t.Fatalf("Create asset for %s: %v", name, err)
+		}
+	}
+
+	names, err := repo.ListDockerBrowseImageNames(ctx, []string{"docker-big-repo"})
+	if err != nil {
+		t.Fatalf("ListDockerBrowseImageNames: %v", err)
+	}
+	if len(names) != images {
+		t.Fatalf("expected every one of the %d images, got %d — the name level must not be cut", images, len(names))
+	}
+	// The sample path of an image is the path of its assets, not the name.
+	if names[0].SamplePath != "/manifests/a-img-000/latest" {
+		t.Errorf("expected the asset path as the sample path, got %q", names[0].SamplePath)
 	}
 }
 

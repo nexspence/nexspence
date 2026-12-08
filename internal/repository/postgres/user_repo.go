@@ -151,12 +151,20 @@ func (r *userRepo) Delete(ctx context.Context, username string) error {
 }
 
 func (r *userRepo) UpdateLastLogin(ctx context.Context, username string) error {
-	_, err := r.db.Exec(ctx, `UPDATE users SET last_login=NOW() WHERE username=$1`, username)
+	_, err := r.db.Exec(ctx, `UPDATE users SET last_login=NOW() WHERE username=$1 AND (last_login IS NULL OR last_login < NOW() - INTERVAL '1 minute')`, username)
 	return err
 }
 
 func (r *userRepo) BumpTokensValidAfter(ctx context.Context, userID string) error {
 	_, err := r.db.Exec(ctx, `UPDATE users SET tokens_valid_after=now() WHERE id=$1`, userID)
+	return err
+}
+
+// SetExternalID records the immutable identity the IdP vouches for the
+// account: the OIDC `sub` claim or the SAML NameID.
+func (r *userRepo) SetExternalID(ctx context.Context, userID, externalID string) error {
+	_, err := r.db.Exec(ctx,
+		`UPDATE users SET external_id=$1, updated_at=NOW() WHERE id=$2`, nilIfEmpty(externalID), userID)
 	return err
 }
 

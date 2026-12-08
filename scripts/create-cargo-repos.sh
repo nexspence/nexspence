@@ -3,11 +3,11 @@
 #
 # Usage:
 #   ./scripts/create-cargo-repos.sh
-#   BASE_URL=http://192.168.1.10:8080 ./scripts/create-cargo-repos.sh
+#   BASE_URL=http://192.168.1.10:8081 ./scripts/create-cargo-repos.sh
 #   BLOB_STORE=s3-primary ./scripts/create-cargo-repos.sh
 #
 # Environment variables (all with defaults):
-#   BASE_URL        — server URL                      (default: http://localhost:8080)
+#   BASE_URL        — server URL                      (default: http://localhost:8081)
 #   ADMIN_USER      — admin login                     (default: admin)
 #   ADMIN_PASS      — admin password                  (default: admin123)
 #   HOSTED_NAME     — hosted repo name                (default: cargo-hosted)
@@ -18,7 +18,7 @@
 #   BLOB_STORE      — blob store name for hosted+proxy (default: default)
 set -uo pipefail
 
-BASE_URL="${BASE_URL:-http://localhost:8080}"
+BASE_URL="${BASE_URL:-http://localhost:8081}"
 ADMIN_USER="${ADMIN_USER:-admin}"
 ADMIN_PASS="${ADMIN_PASS:-admin123}"
 
@@ -143,6 +143,9 @@ echo
 info "Example: configure Cargo to use group (sparse index)"
 echo "  # ~/.cargo/config.toml"
 echo "  [source.nexspence]"
-echo "  registry = \"${BASE_URL}/repository/${GROUP_NAME}/\""
+echo "  registry = \"sparse+${BASE_URL}/repository/${GROUP_NAME}/index/\""
 echo "  [source.crates-io]"
 echo "  replace-with = \"nexspence\""
+echo
+echo "  The index lives under /index/ — Cargo fetches <registry-url>/config.json,"
+echo "  and the sparse protocol prefix (sparse+) is what selects it over the git index."
