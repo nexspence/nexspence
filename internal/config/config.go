@@ -161,7 +161,8 @@ type HTTPConfig struct {
 	TrustedProxies []string `mapstructure:"trusted_proxies"`
 	// CSP overrides the Content-Security-Policy served with the UI. Empty uses
 	// the built-in policy; the literal "off" omits the header, for deployments
-	// whose reverse proxy sets its own.
+	// whose reverse proxy sets its own. Artifact paths (/repository/, /v2/)
+	// always carry a sandbox policy — the setting does not apply to them.
 	CSP string `mapstructure:"csp"`
 }
 

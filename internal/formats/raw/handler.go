@@ -44,6 +44,11 @@ func (h *Handler) ServeHTTP(c *gin.Context) {
 			if ct == "" {
 				ct = "application/octet-stream"
 			}
+			// The upstream's bytes reach the browser on the app origin, so
+			// they get the same layer a hosted asset gets: a document that
+			// can run scripts downloads instead of rendering. The type is
+			// known here — it comes from the path's extension.
+			setDownloadDisposition(c, ct, filePath)
 			// Raw repositories have no metadata/index concept — treat all paths as
 			// immutable cached content (maxAge 0), preserving prior behavior.
 			//
@@ -71,13 +76,22 @@ func (h *Handler) ServeHTTP(c *gin.Context) {
 		}
 		defer func() { _ = rc.Close() }()
 		applyChecksumHeaders(c, asset)
+		// A response without a Content-Type is sniffed by the browser, and
+		// nosniff does not apply to an absent type — so an asset whose type
+		// was never recorded (an import copies the upstream's type verbatim)
+		// is served as an explicit binary stream.
+		contentType := asset.ContentType
+		if contentType == "" {
+			contentType = "application/octet-stream"
+		}
+		setDownloadDisposition(c, contentType, filePath)
 		if c.Request.Method == http.MethodHead {
-			c.Header("Content-Type", asset.ContentType)
+			c.Header("Content-Type", contentType)
 			c.Header("Content-Length", fmt.Sprintf("%d", asset.SizeBytes))
 			c.Status(http.StatusOK)
 			return
 		}
-		c.DataFromReader(http.StatusOK, asset.SizeBytes, asset.ContentType, rc, nil)
+		c.DataFromReader(http.StatusOK, asset.SizeBytes, contentType, rc, nil)
 
 	case http.MethodPut, http.MethodPost:
 		repo, err := h.deps.Repos.Get(c.Request.Context(), repoName)
@@ -176,4 +190,44 @@ func applyChecksumHeaders(c *gin.Context, a *domain.Asset) {
 
 func normPath(p string) string {
 	return path.Clean("/" + strings.TrimPrefix(p, "/"))
+}
+
+// setDownloadDisposition makes a document that can run scripts download
+// instead of rendering same-origin: served as-is it would execute in the UI's
+// origin, where the JWT in localStorage lives (the CSP on /repository/ blocks
+// that structurally; Content-Disposition is the second, per-asset layer).
+// Safe types keep their existing behavior.
+func setDownloadDisposition(c *gin.Context, contentType, filePath string) {
+	ct, _, _ := mime.ParseMediaType(contentType)
+	switch ct {
+	case "text/html", "application/xhtml+xml", "image/svg+xml":
+		c.Header("Content-Disposition", `attachment; filename="`+dispositionFilename(filePath)+`"`)
+	}
+}
+
+// dispositionFilename derives a safe filename for the Content-Disposition
+// header from the stored path. Anything that could break out of the header
+// value (quotes, backslashes, control characters) is replaced.
+func dispositionFilename(filePath string) string {
+	name := path.Base(filePath)
+	if name == "." || name == "/" || name == "" {
+		name = "download"
+	}
+	var b strings.Builder
+	b.Grow(len(name))
+	for _, r := range name {
+		switch {
+		case r < 0x20 || r == 0x7f:
+			b.WriteByte('_')
+		case r == '"' || r == '\\':
+			b.WriteByte('_')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	out := b.String()
+	if out == "" {
+		out = "download"
+	}
+	return out
 }
