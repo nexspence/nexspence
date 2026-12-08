@@ -1,6 +1,7 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { screen, cleanup } from '@testing-library/react'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { screen, cleanup, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { QueryClient } from '@tanstack/react-query'
 import { http, HttpResponse } from '@/test/msw/http'
 import RepositoriesPage from './RepositoriesPage'
 import {
@@ -76,6 +77,7 @@ describe('RepositoriesPage — proxy defaults and the Edited column', () => {
   })
   afterEach(() => {
     cleanup()
+    vi.restoreAllMocks()
   })
 
   /* ── R3: the Edited column ── */
@@ -148,6 +150,20 @@ describe('RepositoriesPage — proxy defaults and the Edited column', () => {
     expect(await screen.findByTestId('repo-proxy-source')).toHaveTextContent('direct')
   })
 
+  it('does not count a blank proxy override as a custom setting', async () => {
+    // The server trims the overlay values, so a field of blanks inherits the
+    // instance default there — the label must say the same.
+    seedRepos([
+      fixtures.repository({
+        id: 'r1', name: 'blank-repo', type: 'proxy',
+        proxyConfig: { remote_url: 'https://registry.npmjs.org/', http_proxy: '   ' },
+      }),
+    ])
+    renderWithProviders(<RepositoriesPage />)
+    await screen.findByText('blank-repo')
+    expect(await screen.findByTestId('repo-proxy-source')).toHaveTextContent('default')
+  })
+
   it('shows no proxy source for a hosted repository', async () => {
     seedRepos([fixtures.repository({ id: 'r1', name: 'hosted-repo', type: 'hosted' })])
     renderWithProviders(<RepositoriesPage />)
@@ -203,6 +219,27 @@ describe('RepositoriesPage — proxy defaults and the Edited column', () => {
     expect(await screen.findByTestId('repo-edited')).toHaveTextContent('09:05')
   })
 
+  it('keeps the page usable when the browser refuses to store the choice', async () => {
+    const user = userEvent.setup()
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('storage is blocked')
+    })
+    seedRepos([
+      fixtures.repository({
+        id: 'r1', name: 'col-repo', type: 'proxy',
+        updatedAt: todayAt(9, 5),
+      }),
+    ])
+    renderWithProviders(<RepositoriesPage />)
+    await screen.findByText('col-repo')
+
+    await user.click(screen.getByRole('button', { name: 'Columns' }))
+    await user.click(screen.getByRole('checkbox', { name: 'Edited' }))
+    // The column is switched off even though the choice could not be stored.
+    expect(screen.queryByTestId('repo-edited')).not.toBeInTheDocument()
+    setItem.mockRestore()
+  })
+
   /* ── R2.1: the server default in the repository form ── */
   it('shows the effective server default in the outbound proxy form', async () => {
     const user = userEvent.setup()
@@ -224,7 +261,7 @@ describe('RepositoriesPage — proxy defaults and the Edited column', () => {
     expect(screen.queryByText(/Leave blank to use the\s+server default \(HTTP_PROXY/)).not.toBeInTheDocument()
   })
 
-  it('reports a direct connection when the instance has no proxy', async () => {
+  it('reports that no proxy URL is configured when the instance has no proxy', async () => {
     const user = userEvent.setup()
     seedSystemInfo(noProxy)
     seedRepos([
@@ -237,8 +274,29 @@ describe('RepositoriesPage — proxy defaults and the Edited column', () => {
     await screen.findByText('proxy-repo')
     await user.click(screen.getByTitle('Settings'))
 
+    // Without a proxy URL the repositories use the client that honors
+    // HTTP_PROXY/HTTPS_PROXY/NO_PROXY — a direct connection is not implied.
     expect(await screen.findByTestId('server-proxy-default'))
-      .toHaveTextContent('Server default: none (direct connection)')
+      .toHaveTextContent('Server default: none (no proxy URL configured)')
+  })
+
+  it('shows the bypass list on its own line, as it is no proxy of its own', async () => {
+    const user = userEvent.setup()
+    seedSystemInfo({ ...noProxy, no_proxy: 'internal.example.com' })
+    seedRepos([
+      fixtures.repository({
+        id: 'r1', name: 'proxy-repo', type: 'proxy', format: 'npm',
+        proxyConfig: { remote_url: 'https://registry.npmjs.org/' },
+      }),
+    ])
+    renderWithProviders(<RepositoriesPage />)
+    await screen.findByText('proxy-repo')
+    await user.click(screen.getByTitle('Settings'))
+
+    expect(await screen.findByTestId('server-proxy-default'))
+      .toHaveTextContent('Server default: none (no proxy URL configured)')
+    expect(screen.getByTestId('server-proxy-no-proxy'))
+      .toHaveTextContent('no_proxy: internal.example.com')
   })
 
   it('leaves the per-repository proxy fields empty so they inherit the default', async () => {
@@ -267,6 +325,55 @@ describe('RepositoriesPage — proxy defaults and the Edited column', () => {
     await new Promise(r => setTimeout(r, 50))
     expect(systemInfoCalls).toBe(0)
     expect(screen.queryByTestId('server-proxy-default')).not.toBeInTheDocument()
+  })
+
+  it('keeps the instance proxy from a guest in the same browser session', async () => {
+    // One session shares one query cache, so the guest would read the entry
+    // the admin's session left in it — the request is admin-only, and so
+    // must the reading of its answer be.
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    })
+    seedRepos([
+      fixtures.repository({
+        id: 'r1', name: 'proxy-repo', type: 'proxy',
+        proxyConfig: { remote_url: 'https://registry.npmjs.org/' },
+      }),
+    ])
+    renderWithProviders(<RepositoriesPage />, { queryClient })
+    await screen.findByText('proxy-repo')
+    expect(await screen.findByTestId('repo-proxy-source')).toHaveTextContent('default')
+
+    seedAuthAsGuest()
+    await waitFor(() =>
+      expect(screen.getByTestId('repo-proxy-source').textContent).toBe(''))
+    expect(screen.queryByTestId('server-proxy-default')).not.toBeInTheDocument()
+    expect(screen.queryByText(/proxy\.internal:3128/)).not.toBeInTheDocument()
+  })
+
+  it('keeps the header, the row and the grid template in step', async () => {
+    // The optional columns come and go, and the header and the row share one
+    // grid template: a cell more in one of them pushes the last one into an
+    // implicit row.
+    const combinations = [
+      { hidden: [], tracks: 8 },
+      { hidden: ['edited'], tracks: 7 },
+      { hidden: ['proxySource'], tracks: 7 },
+      { hidden: ['edited', 'proxySource'], tracks: 6 },
+    ]
+    seedRepos([fixtures.repository({ id: 'r1', name: 'grid-repo', type: 'proxy' })])
+    for (const { hidden, tracks } of combinations) {
+      localStorage.setItem(HIDDEN_COLUMNS_KEY, JSON.stringify(hidden))
+      const view = renderWithProviders(<RepositoriesPage />)
+      await view.findByText('grid-repo')
+      const head = view.getByTestId('repo-list-head')
+      const row = view.getByTestId('repo-row')
+      const cols = head.parentElement!.style.getPropertyValue('--cols')
+      expect(cols.trim().split(/\s+/)).toHaveLength(tracks)
+      expect(head.children).toHaveLength(tracks)
+      expect(row.children).toHaveLength(tracks)
+      view.unmount()
+    }
   })
 
   it('keeps the page usable when the instance proxy cannot be fetched', async () => {

@@ -1425,22 +1425,23 @@ paths:
               schema:
                 type: object
                 properties:
-                  version:       { type: string }
-                  goVersion:     { type: string }
-                  uptime:        { type: integer }
-                  goroutines:    { type: integer }
-                  dbConnections: { type: integer }
-                  memStats:
+                  version: { type: string }
+                  product: { type: string }
+                  storage:
                     type: object
                     properties:
-                      heapAlloc:   { type: integer }
-                      heapSys:     { type: integer }
-                      numGC:       { type: integer }
+                      default_type: { type: string }
+                      local:
+                        type: object
+                        properties:
+                          base_path: { type: string }
                   proxy:
                     type: object
                     description: >-
                       Instance-wide outbound proxy. The password is never
                       returned; password_set says whether one is configured.
+                      configured is true when a proxy URL is set — no_proxy is
+                      a bypass list and does not make a proxy of its own.
                     properties:
                       http_proxy:   { type: string }
                       https_proxy:  { type: string }

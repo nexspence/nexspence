@@ -50,8 +50,10 @@ type SystemProxyInfo struct {
 	NoProxy     string `json:"no_proxy"`
 	Username    string `json:"username"`
 	PasswordSet bool   `json:"password_set"`
-	// Configured tells the UI whether an explicit instance-wide proxy exists;
-	// without one the repositories fall back to a direct connection.
+	// Configured tells the UI whether an instance-wide proxy URL exists.
+	// Without one the repositories use the client that honors
+	// HTTP_PROXY/HTTPS_PROXY/NO_PROXY, which is not necessarily a direct
+	// connection.
 	Configured bool `json:"configured"`
 }
 
@@ -146,10 +148,16 @@ func (h *SystemHandler) proxyInfo() SystemProxyInfo {
 		HTTPSProxy:  strings.TrimSpace(h.cfg.Proxy.HTTPSProxy),
 		SOCKS5Proxy: strings.TrimSpace(h.cfg.Proxy.SOCKS5Proxy),
 		NoProxy:     strings.TrimSpace(h.cfg.Proxy.NoProxy),
-		Username:    h.cfg.Proxy.Username,
-		PasswordSet: h.cfg.Proxy.Password != "",
 	}
-	p.Configured = p.HTTPProxy != "" || p.HTTPSProxy != "" || p.SOCKS5Proxy != "" || p.NoProxy != ""
+	// no_proxy is a bypass list, not a proxy: on its own it routes nothing,
+	// so only a proxy URL makes the instance a proxy.
+	p.Configured = p.HTTPProxy != "" || p.HTTPSProxy != "" || p.SOCKS5Proxy != ""
+	if p.Configured {
+		// Credentials without a proxy URL are applied to no request at all,
+		// so reporting them would contradict the configured flag.
+		p.Username = h.cfg.Proxy.Username
+		p.PasswordSet = h.cfg.Proxy.Password != ""
+	}
 	return p
 }
 

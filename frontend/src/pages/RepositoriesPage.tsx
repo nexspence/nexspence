@@ -92,15 +92,18 @@ function formatEdited(iso?: string): string {
 
 /**
  * Where a repository's outbound proxy comes from: its own settings, the
- * instance-wide default, or a direct connection. Empty when the repository is
- * not a proxy or when the instance default is unknown — a viewer never learns
- * it, because the endpoint that reports it is admin-only.
+ * instance-wide default, or — with no proxy URL on the instance — the
+ * environment fallback. Empty when the repository is not a proxy or when the
+ * instance default is unknown — a viewer never learns it, because the
+ * endpoint that reports it is admin-only.
  */
 function proxySourceOf(repo: Repository, instanceProxy?: SystemProxyInfo): string {
   if (repo.type !== 'proxy') return ''
   const custom = PROXY_OVERRIDE_KEYS.some(key => {
     const v = repo.proxyConfig?.[key]
-    return v === true || (typeof v === 'string' && v !== '')
+    // The server trims the overlay values, so a field of blanks inherits the
+    // instance default there — it must not count as an override here.
+    return v === true || (typeof v === 'string' && v.trim() !== '')
   })
   if (custom) return 'custom'
   if (!instanceProxy) return ''
@@ -111,14 +114,33 @@ function proxySourceOf(repo: Repository, instanceProxy?: SystemProxyInfo): strin
 const PROXY_SOURCE_TITLES: Record<string, string> = {
   custom: 'This repository has its own proxy settings',
   default: 'Uses the instance-wide proxy default',
-  direct: 'No proxy configured — direct connection',
+  direct: 'No instance-wide proxy URL is configured',
 }
 
-/** The instance-wide proxy as one line of text, for the repository form. */
+/** The instance-wide proxy URLs as one line of text, for the repository form. */
 function serverProxySummary(proxy: SystemProxyInfo): string {
-  const urls = [proxy.http_proxy, proxy.https_proxy, proxy.socks5_proxy].filter(Boolean)
-  if (urls.length > 0) return urls.join(', ')
-  return proxy.no_proxy
+  return [proxy.http_proxy, proxy.https_proxy, proxy.socks5_proxy].filter(Boolean).join(', ')
+}
+
+/**
+ * The instance-wide default as the form shows it. The bypass list is printed
+ * on its own line: it says what a proxy would skip, not that one exists.
+ */
+function ServerProxyDefault({ proxy }: { proxy: SystemProxyInfo }) {
+  return (
+    <>
+      <span className={styles.hint} data-testid="server-proxy-default">
+        {proxy.configured
+          ? `Server default: ${serverProxySummary(proxy)}`
+          : 'Server default: none (no proxy URL configured)'}
+      </span>
+      {proxy.no_proxy && (
+        <span className={styles.hint} data-testid="server-proxy-no-proxy">
+          {`no_proxy: ${proxy.no_proxy}`}
+        </span>
+      )}
+    </>
+  )
 }
 
 /** Ordered member repository names of a group repo. */
@@ -230,22 +252,30 @@ export default function RepositoriesPage() {
   }, [columnsOpen])
 
   function toggleColumn(id: string) {
-    setHiddenColumns(prev => {
-      const next = prev.includes(id) ? prev.filter(c => c !== id) : [...prev, id]
+    const next = hiddenColumns.includes(id)
+      ? hiddenColumns.filter(c => c !== id)
+      : [...hiddenColumns, id]
+    setHiddenColumns(next)
+    // The write is a side effect: it stays out of the state updater, which
+    // React may call twice, and it survives a browser that refuses storage.
+    try {
       localStorage.setItem(HIDDEN_COLUMNS_KEY, JSON.stringify(next))
-      return next
-    })
+    } catch {
+      // The column choice is a convenience — losing it beats breaking the page.
+    }
   }
 
   // The instance-wide proxy default is admin-only, so a viewer must not even
-  // ask for it. A failed request leaves the form without a default line
-  // instead of breaking the page.
+  // ask for it, and must not read it either: the query key is shared with the
+  // admin page, so a cache entry left by an earlier admin session would
+  // otherwise reach this page. A failed request leaves the form without a
+  // default line instead of breaking the page.
   const { data: systemInfo } = useQuery<SystemInfo>({
     queryKey: ['systemInfo'],
     queryFn: () => nexspenceApi.getSystemInfo().then(r => r.data),
     enabled: isAdmin,
   })
-  const serverProxy = systemInfo?.proxy
+  const serverProxy = isAdmin ? systemInfo?.proxy : undefined
 
   const { data: repos = [], isLoading, isError, error, refetch } = useQuery<Repository[]>({
     queryKey: ['repositories', formatFilter],
@@ -420,12 +450,12 @@ export default function RepositoriesPage() {
         </div>
       ) : (
         <div className={styles.list} style={{ '--cols': listColumns } as React.CSSProperties}>
-          <div className={styles.head}>
+          <div className={styles.head} data-testid="repo-list-head">
             <span />
             <span className={styles.headCell}>Format</span>
             <span className={styles.headCell}>Repository</span>
             <span className={styles.headCell}>Type</span>
-            {showEdited && <span className={styles.headCell}>Edited</span>}
+            {showEdited && <span className={styles.headCell} style={{ textAlign: 'right' }}>Edited</span>}
             {showProxySource && <span className={styles.headCell}>Proxy source</span>}
             <span className={styles.headCell} style={{ textAlign: 'right' }}>Quota</span>
             <span />
@@ -544,7 +574,7 @@ function RepoRow({
   const proxySource = proxySourceOf(repo, serverProxy)
 
   return (
-    <div className={styles.row} onClick={onClick} tabIndex={0} onKeyDown={(e) => {
+    <div className={styles.row} data-testid="repo-row" onClick={onClick} tabIndex={0} onKeyDown={(e) => {
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault()
         onClick?.()
@@ -1079,13 +1109,7 @@ function CreateRepoModal({ serverProxy, onClose, onCreated }: {
             server default (proxy.http_proxy in config.yaml, or NEXSPENCE_PROXY_HTTP_PROXY).
             HTTP_PROXY/HTTPS_PROXY/NO_PROXY apply only when no proxy is configured at all.
           </span>
-          {serverProxy && (
-            <span className={styles.hint} data-testid="server-proxy-default">
-              {serverProxy.configured
-                ? `Server default: ${serverProxySummary(serverProxy)}`
-                : 'Server default: none (direct connection)'}
-            </span>
-          )}
+          {serverProxy && <ServerProxyDefault proxy={serverProxy} />}
           <div className={styles.formRow}>
             <label style={LABEL_STYLE}>HTTP proxy</label>
             <HoloInput
@@ -1653,13 +1677,7 @@ function EditRepoModal({
               server default (proxy.http_proxy in config.yaml, or NEXSPENCE_PROXY_HTTP_PROXY).
               HTTP_PROXY/HTTPS_PROXY/NO_PROXY apply only when no proxy is configured at all.
             </span>
-            {serverProxy && (
-              <span className={styles.hint} data-testid="server-proxy-default">
-                {serverProxy.configured
-                  ? `Server default: ${serverProxySummary(serverProxy)}`
-                  : 'Server default: none (direct connection)'}
-              </span>
-            )}
+            {serverProxy && <ServerProxyDefault proxy={serverProxy} />}
             <div className={styles.formRow}>
               <label style={LABEL_STYLE}>HTTP proxy</label>
               <HoloInput

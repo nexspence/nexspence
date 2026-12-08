@@ -223,15 +223,18 @@ proxy:
   # fields of its own fetches its upstream through it. The overlay is per key:
   # a repository that sets only http_proxy still inherits no_proxy from here.
   # HTTP_PROXY/HTTPS_PROXY/NO_PROXY are the fallback and apply only when no
-  # proxy is configured at all — neither here nor on the repository.
+  # proxy URL is configured at all — neither here nor on the repository.
+  # no_proxy on its own is no proxy: it routes nothing and switches that
+  # fallback off, so the traffic goes out directly.
   # Env override: NEXSPENCE_PROXY_HTTP_PROXY, NEXSPENCE_PROXY_HTTPS_PROXY,
   # NEXSPENCE_PROXY_SOCKS5_PROXY, NEXSPENCE_PROXY_NO_PROXY.
   http_proxy: ""
   https_proxy: ""
   socks5_proxy: ""
   no_proxy: ""
-  # Credentials for the instance-wide proxy above. The password is never
-  # returned by the API — only a password_set marker.
+  # Credentials for the instance-wide proxy above. They apply only when a
+  # proxy URL is configured. The password is never returned by the API —
+  # only a password_set marker.
   # Env override: NEXSPENCE_PROXY_USERNAME, NEXSPENCE_PROXY_PASSWORD.
   username: ""
   password: ""
