@@ -164,10 +164,11 @@ func hasAnyPrefix(s string, prefixes []string) bool {
 // bodyLimit caps request body size at maxMB megabytes, except for paths that
 // begin with an exempt prefix (large legitimate artifact uploads).
 //
-// Note: /repository/ and /v2/ are exempt, so requests under those prefixes are
-// NOT bounded by this cap. Each format handler serving such routes must
-// self-cap attacker-controlled declared lengths (e.g. Cargo publish metadata)
-// before allocating or reading.
+// Note: several prefixes are exempt — /repository/, /v2/,
+// /api/v1/repositories/import and /service/rest/v1/components — so requests
+// under those prefixes are NOT bounded by this cap. Each format handler serving
+// such routes must self-cap attacker-controlled declared lengths (e.g. Cargo
+// publish metadata) before allocating or reading.
 func bodyLimit(maxMB int, exemptPrefixes []string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		for _, p := range exemptPrefixes {

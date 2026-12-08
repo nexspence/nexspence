@@ -266,7 +266,11 @@ func (h *Handler) handleSearch(c *gin.Context, repoName string) {
 // explicitly exempts (large legitimate artifact uploads), so each format handler
 // must cap declared lengths itself. Real metadata is a few KB of JSON; anything
 // near the uint32 ceiling would reserve ~4 GiB from 4 wire bytes.
-const maxPublishMetaBytes = 1<<20 + 413
+//
+// The cap is crates.io's own limit (MAX_JSON_LENGTH = 1 MiB), which answers
+// PAYLOAD_TOO_LARGE for the same condition. Real manifests are kilobytes, so
+// matching the reference implementation rejects no legitimate publish.
+const maxPublishMetaBytes = 1 << 20
 
 func (h *Handler) handlePublish(c *gin.Context, repoName string) {
 	// Cargo publish wire format:

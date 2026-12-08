@@ -236,6 +236,7 @@ authentication, and grant read access through roles — see
 | `there is nothing to install … because it has no binaries` | The crate is a library | `cargo add` it instead |
 | `crate … already exists on … index` | The version was published before | Bump the version in `Cargo.toml` |
 | `405 Method Not Allowed` on publish | The repository is a proxy | Publish to the hosted repository |
+| publish answers `413 {"error":"metadata too large"}` | The declared publish metadata exceeded 1 MiB (the crates.io limit) | Shrink the manifest — fewer dependencies or a shorter description |
 | The download answers `401` | The index advertises a different repository's download URL | Publish to the hosted repository and read from it, or use the proxy for reads |
 
 ## Related

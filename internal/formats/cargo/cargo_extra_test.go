@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -318,21 +319,38 @@ func (t *readTracker) Read(p []byte) (int, error) {
 // A publish whose declared metadata length overstates anything reasonable must be
 // refused before the metadata buffer is allocated — the /repository/ route is
 // exempt from the global body limit, so the handler self-caps.
+//
+// The body deliberately holds more than the 4-byte length prefix. With a 4-byte
+// body there is nothing beyond the prefix to read, so a tracker can no longer
+// tell "read only the prefix" from "read everything", and the declared length
+// can never be shown to have reached the allocator.
 func TestCargo_Publish_OversizedMetaLen_Rejected(t *testing.T) {
 	repo := testutil.SimpleRepo("cargo-pub-meta-cap", "cargo")
 	r := setup(repo)
 
 	var buf bytes.Buffer
 	_ = binary.Write(&buf, binary.LittleEndian, uint32(0xFFFFFFFF))
+	buf.Write(bytes.Repeat([]byte("x"), 1<<20))
 	tracker := &readTracker{src: bytes.NewReader(buf.Bytes())}
 
 	req := httptest.NewRequest(http.MethodPut,
 		"/repository/cargo-pub-meta-cap/api/v1/crates/new", tracker)
-	req.ContentLength = int64(4)
+	req.ContentLength = int64(buf.Len())
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
+	runtime.ReadMemStats(&after)
 
 	assert.Equal(t, http.StatusRequestEntityTooLarge, w.Code)
-	// Only the 4-byte length prefix may be consumed — never a claimed 4 GiB.
-	assert.LessOrEqual(t, tracker.n, 4)
+	// The declared length must not reach the allocator: 4 GiB reserved from 4
+	// wire bytes is the denial of service this guard exists to prevent. The
+	// bound is loose enough to absorb runtime background work, but far below
+	// the 4 GiB a guard placed after the allocation would reserve.
+	assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(64<<20),
+		"handler allocated memory for the rejected metadata length")
+	// Only the 4-byte length prefix may be consumed — the 1 MiB tail is
+	// available, so a handler that read the declared metadata would show here.
+	assert.Equal(t, 4, tracker.n)
 }
