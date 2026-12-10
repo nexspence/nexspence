@@ -67,6 +67,28 @@ func TestLocalSigningService_RejectsDisabled(t *testing.T) {
 	assert.Contains(t, err.Error(), "signing is disabled")
 }
 
+// A private key that group or world can read is not a key this service will
+// use: the operator's key must not be readable by anyone else on the host.
+func TestLocalSigningService_RejectsKeyWithGroupOrWorldPermissions(t *testing.T) {
+	_, keyPath := generateSigningTestKey(t)
+	require.NoError(t, os.Chmod(keyPath, 0o644))
+	svc := NewLocalSigningService(SigningOptions{Enabled: true, PrivateKeyPath: keyPath})
+	assert.False(t, svc.Ready(), "a world-readable key must not be ready")
+	_, err := svc.Sign(t.Context(), "registry.example/team/app", "sha256:"+strings.Repeat("a", 64))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "could not load configured local signing key")
+}
+
+// The rule above must not reject the key it is meant to accept.
+func TestLocalSigningService_AcceptsOwnerOnlyKey(t *testing.T) {
+	_, keyPath := generateSigningTestKey(t)
+	require.NoError(t, os.Chmod(keyPath, 0o600))
+	svc := NewLocalSigningService(SigningOptions{Enabled: true, PrivateKeyPath: keyPath})
+	assert.True(t, svc.Ready(), "an owner-only key must be ready")
+	_, err := svc.Sign(t.Context(), "registry.example/team/app", "sha256:"+strings.Repeat("a", 64))
+	require.NoError(t, err)
+}
+
 func generateSigningTestKey(t *testing.T) (*ecdsa.PrivateKey, string) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
