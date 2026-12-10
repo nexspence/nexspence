@@ -16,6 +16,24 @@ import (
 // configured cap allows, so the document was discarded instead of truncated.
 var ErrSBOMOutputLimit = errors.New("SBOM output exceeded configured limit")
 
+// The failures a generation run can end in. Each one carries the message the
+// caller sees, and the handler maps them with errors.Is — never by matching
+// the text, which the caller's own format string could steer.
+var (
+	// ErrSBOMDisabled reports that SBOM generation is switched off.
+	ErrSBOMDisabled = errors.New("SBOM generation is disabled by configuration")
+	// ErrSBOMToolMissing reports that the configured Syft executable was not found.
+	ErrSBOMToolMissing = errors.New("the Syft executable was not found")
+	// ErrSBOMTimeout reports that the run exceeded the configured timeout.
+	ErrSBOMTimeout = errors.New("the SBOM generation timed out")
+	// ErrSBOMUnsupportedFormat reports a format the service cannot produce.
+	ErrSBOMUnsupportedFormat = errors.New("unsupported SBOM format")
+	// ErrSBOMInvalidImageReference reports an empty or flag-shaped image reference.
+	ErrSBOMInvalidImageReference = errors.New("invalid image reference")
+	// ErrSBOMToolFailure reports that the Syft run itself failed.
+	ErrSBOMToolFailure = errors.New("the Syft run failed")
+)
+
 // The formats the service can produce. Syft writes both of them as JSON, and
 // the SPDX one is the default because it is the format the ecosystem reads.
 const (
@@ -112,24 +130,31 @@ func (s *SBOMService) Status(ctx context.Context) ScannerStatus {
 	return ScannerStatus{State: ScannerReady, Path: resolved, Version: version, Message: "Syft ready"}
 }
 
+// DefaultFormat reports the configured default format. The caller resolves
+// the effective format once and hands the same value to the run and to the
+// published artifact, so the document and the media type cannot disagree.
+func (s *SBOMService) DefaultFormat() string {
+	return s.options.DefaultFormat
+}
+
 // Generate returns one SPDX JSON or CycloneDX JSON document for imageRef.
 func (s *SBOMService) Generate(ctx context.Context, imageRef, format string) ([]byte, error) {
 	if !s.options.Enabled {
-		return nil, errors.New("SBOM generation is disabled by configuration")
+		return nil, ErrSBOMDisabled
 	}
 	imageRef = strings.TrimSpace(imageRef)
 	if imageRef == "" || strings.HasPrefix(imageRef, "-") {
-		return nil, errors.New("invalid image reference")
+		return nil, ErrSBOMInvalidImageReference
 	}
 	if format == "" {
 		format = s.options.DefaultFormat
 	}
 	if format != SBOMFormatSPDXJSON && format != SBOMFormatCycloneDXJSON {
-		return nil, fmt.Errorf("unsupported SBOM format %q: use %s or %s", format, SBOMFormatSPDXJSON, SBOMFormatCycloneDXJSON)
+		return nil, fmt.Errorf("%w %q: use %s or %s", ErrSBOMUnsupportedFormat, format, SBOMFormatSPDXJSON, SBOMFormatCycloneDXJSON)
 	}
 	bin, err := exec.LookPath(s.options.Bin)
 	if err != nil {
-		return nil, fmt.Errorf("the Syft executable was not found: %s", s.options.Bin)
+		return nil, fmt.Errorf("%w: %s", ErrSBOMToolMissing, s.options.Bin)
 	}
 	callCtx, cancel := context.WithTimeout(ctx, s.options.Timeout)
 	defer cancel()
@@ -138,20 +163,20 @@ func (s *SBOMService) Generate(ctx context.Context, imageRef, format string) ([]
 		syftEnv(os.Environ(), s.registryAuthority, s.registryUseHTTP, s.username, s.password),
 		s.options.MaxOutputBytes)
 	if int64(len(out)) > s.options.MaxOutputBytes || errors.Is(runErr, ErrSBOMOutputLimit) {
-		return nil, fmt.Errorf("the SBOM output exceeds the configured limit of %d bytes", s.options.MaxOutputBytes)
+		return nil, fmt.Errorf("%w: the SBOM output exceeds the configured limit of %d bytes", ErrSBOMOutputLimit, s.options.MaxOutputBytes)
 	}
 	if runErr != nil {
 		if errors.Is(callCtx.Err(), context.DeadlineExceeded) {
-			return nil, fmt.Errorf("the SBOM generation timed out after %s", s.options.Timeout)
+			return nil, fmt.Errorf("%w after %s", ErrSBOMTimeout, s.options.Timeout)
 		}
 		message := sanitizeSyftText(strings.TrimSpace(string(stderr)), s.username, s.password)
 		if message == "" {
 			message = "process failed"
 		}
-		return nil, fmt.Errorf("the Syft run failed: %s", boundedText([]byte(message), maxSyftErrorBytes))
+		return nil, fmt.Errorf("%w: %s", ErrSBOMToolFailure, boundedText([]byte(message), maxSyftErrorBytes))
 	}
 	if len(out) == 0 {
-		return nil, errors.New("the Syft run produced an empty SBOM")
+		return nil, fmt.Errorf("%w: the Syft run produced an empty SBOM", ErrSBOMToolFailure)
 	}
 	return out, nil
 }

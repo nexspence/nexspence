@@ -101,17 +101,16 @@ func (h *SBOMHandler) Generate(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not construct an internal OCI image reference"})
 		return
 	}
+	// The effective format is resolved once, here: the run, the media type of
+	// the published artifact and the answer must all name the same document,
+	// and the service must never resolve a default of its own.
 	format := request.Format
 	if format == "" {
-		format = service.SBOMFormatSPDXJSON
+		format = h.svc.DefaultFormat()
 	}
 	payload, err := h.svc.Generate(ctx, imageRef, format)
 	if err != nil {
-		if strings.Contains(err.Error(), "disabled by configuration") || strings.Contains(err.Error(), "not found") {
-			c.JSON(http.StatusServiceUnavailable, gin.H{"error": err.Error()})
-			return
-		}
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		c.JSON(sbomFailureStatus(err), gin.H{"error": err.Error()})
 		return
 	}
 	mediaType := sbomMediaType(format)
@@ -135,10 +134,6 @@ func (h *SBOMHandler) Sign(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "imageName and reference are required"})
 		return
 	}
-	if h.signer == nil || !h.signer.Ready() {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "local image signing key is not configured or unavailable", "signingReady": false})
-		return
-	}
 	ctx := c.Request.Context()
 	repoName := c.Param("name")
 	repo, err := h.deps.Repos.Get(ctx, repoName)
@@ -152,6 +147,12 @@ func (h *SBOMHandler) Sign(c *gin.Context) {
 	}
 	if !repo.Online {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "repository is offline"})
+		return
+	}
+	// The key is checked after the repository, so that both sibling
+	// endpoints answer the same way about a repository that is not there.
+	if h.signer == nil || !h.signer.Ready() {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "local image signing key is not configured or unavailable", "signingReady": false})
 		return
 	}
 	subjectDigest, err := h.subjectDigest(ctx, repoName, request.ImageName, request.Reference)
@@ -278,5 +279,24 @@ func sbomMediaType(format string) string {
 		return "application/vnd.cyclonedx+json"
 	default:
 		return ""
+	}
+}
+
+// sbomFailureStatus maps a generation failure to the status the caller
+// deserves. The service returns typed errors, so the status never depends on
+// the text of a message the caller partly controls: a format called
+// "not found" is a client mistake, not an unavailable service.
+func sbomFailureStatus(err error) int {
+	switch {
+	case errors.Is(err, service.ErrSBOMUnsupportedFormat), errors.Is(err, service.ErrSBOMInvalidImageReference):
+		return http.StatusBadRequest
+	case errors.Is(err, service.ErrSBOMDisabled), errors.Is(err, service.ErrSBOMToolMissing):
+		return http.StatusServiceUnavailable
+	case errors.Is(err, service.ErrSBOMTimeout):
+		return http.StatusGatewayTimeout
+	default:
+		// A failed run, an exceeded output limit and anything the service
+		// does not classify are the server's failure, not the caller's.
+		return http.StatusInternalServerError
 	}
 }
