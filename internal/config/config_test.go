@@ -841,3 +841,61 @@ func TestLoad_TerraformSigningKey_FromEnv(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "/run/secrets/terraform-signing-key.asc", cfg.Terraform.SigningKey)
 }
+
+func TestLoad_SBOMDefaults(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	content := "database:\n  dsn: \"postgres://u:p@localhost:5432/db?sslmode=disable\"\nauth:\n  jwt_secret: \"a-unique-production-secret-at-least-32b\"\n"
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+
+	cfg, err := Load(path)
+	require.NoError(t, err)
+	assert.False(t, cfg.SBOM.Enabled)
+	assert.Equal(t, "syft", cfg.SBOM.Syft.Bin)
+	assert.Equal(t, 10*time.Minute, cfg.SBOM.Timeout)
+	assert.Equal(t, int64(64<<20), cfg.SBOM.MaxOutputBytes)
+	assert.Equal(t, "spdx-json", cfg.SBOM.DefaultFormat)
+	assert.False(t, cfg.SBOM.Signing.Enabled)
+	assert.Empty(t, cfg.SBOM.Signing.PrivateKeyPath)
+}
+
+func TestLoad_SBOMExplicitSettingsAndEnvironment(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	content := "database:\n  dsn: \"postgres://u:p@localhost:5432/db?sslmode=disable\"\nauth:\n  jwt_secret: \"a-unique-production-secret-at-least-32b\"\nsbom:\n  enabled: true\n  timeout: 2m\n  max_output_bytes: 1048576\n  default_format: cyclonedx-json\n  syft:\n    bin: /opt/syft\n  signing:\n    enabled: true\n    private_key_path: /run/secrets/cosign.key\n"
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	t.Setenv("NEXSPENCE_SBOM_TIMEOUT", "3m")
+	t.Setenv("NEXSPENCE_SBOM_SIGNING_PASSWORD", "private-passphrase")
+
+	cfg, err := Load(path)
+	require.NoError(t, err)
+	assert.True(t, cfg.SBOM.Enabled)
+	assert.Equal(t, "/opt/syft", cfg.SBOM.Syft.Bin)
+	assert.Equal(t, 3*time.Minute, cfg.SBOM.Timeout)
+	assert.Equal(t, int64(1<<20), cfg.SBOM.MaxOutputBytes)
+	assert.Equal(t, "cyclonedx-json", cfg.SBOM.DefaultFormat)
+	assert.True(t, cfg.SBOM.Signing.Enabled)
+	assert.Equal(t, "/run/secrets/cosign.key", cfg.SBOM.Signing.PrivateKeyPath)
+	assert.Equal(t, "private-passphrase", cfg.SBOM.Signing.Password)
+}
+
+func TestLoad_SBOMRejectsInvalidSettings(t *testing.T) {
+	for _, tc := range []struct {
+		name, config, want string
+	}{
+		{name: "invalid format", config: "default_format: xml\n", want: "sbom.default_format"},
+		{name: "nonpositive timeout", config: "timeout: 0s\n", want: "sbom.timeout"},
+		{name: "nonpositive output limit", config: "max_output_bytes: 0\n", want: "sbom.max_output_bytes"},
+		{name: "signing without key", config: "signing:\n    enabled: true\n", want: "sbom.signing.private_key_path"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "config.yaml")
+			content := "database:\n  dsn: \"postgres://u:p@localhost:5432/db?sslmode=disable\"\nauth:\n  jwt_secret: \"a-unique-production-secret-at-least-32b\"\nsbom:\n  " + tc.config
+			require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+			_, err := Load(path)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.want)
+		})
+	}
+}

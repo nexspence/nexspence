@@ -46,6 +46,10 @@ type dockerBrowseNode struct {
 	// repeats the raw media type when it is not one this registry recognizes. It
 	// is omitted entirely for a component that carries no OCI metadata.
 	ArtifactType string `json:"artifactType,omitempty"`
+	// IsImage says that the leaf holds a container image. It is the server's
+	// own rule — the one the pull gate applies — so a caller need not re-derive
+	// it from the display label, which a multi-arch image index does not carry.
+	IsImage bool `json:"isImage"`
 	// Lazy marks an image node of the name level: it names the image, and its
 	// content is loaded on demand (docker-tree?image=<name>).
 	Lazy     bool                `json:"lazy,omitempty"`
@@ -370,6 +374,9 @@ func insertDockerBrowseRow(root *dockerBrowseNode, row domain.DockerBrowseRow) {
 		Version:      row.Version,
 		ComponentID:  row.ComponentID,
 		ArtifactType: ociArtifactLabel(row.ArtifactType, row.PredicateType),
+		// A blob is a layer of an image, never an image itself; the rule is
+		// applied to the manifest a tag or a manifest leaf points at.
+		IsImage: leafKind != "blob" && oci.IsContainerImage(row.ArtifactType),
 	}
 	catNode.Children = append(catNode.Children, leaf)
 }

@@ -57,6 +57,37 @@ import (
 	"github.com/nexspence-oss/nexspence/internal/storage"
 )
 
+// newSBOMService arms the on-demand SBOM generation.
+//
+// sbom.enabled is the master switch of the whole section: with it off,
+// neither SBOM generation nor signing is available, whatever the
+// sub-switches say. The operator's sbom.default_format is carried here, so
+// the document the service produces is the one the operator asked for.
+func newSBOMService(cfg *config.Config) *service.SBOMService {
+	return service.NewSBOMService(service.SyftOptions{
+		Enabled:        cfg.SBOM.Enabled,
+		Bin:            cfg.SBOM.Syft.Bin,
+		Timeout:        cfg.SBOM.Timeout,
+		MaxOutputBytes: cfg.SBOM.MaxOutputBytes,
+		DefaultFormat:  cfg.SBOM.DefaultFormat,
+	}).WithCredentials(cfg.Bootstrap.AdminUsername, cfg.Bootstrap.AdminPassword).
+		WithRegistryURL(cfg.HTTP.BaseURL)
+}
+
+// newSigningService arms the local signing capability.
+//
+// sbom.enabled is the master switch of the whole section: with it off,
+// neither SBOM generation nor signing is available, whatever
+// sbom.signing.enabled says. An operator who switches the section off must
+// not leave a signing key armed behind it.
+func newSigningService(cfg config.SBOMConfig) *service.LocalSigningService {
+	return service.NewLocalSigningService(service.SigningOptions{
+		Enabled:        cfg.Enabled && cfg.Signing.Enabled,
+		PrivateKeyPath: cfg.Signing.PrivateKeyPath,
+		Password:       cfg.Signing.Password,
+	})
+}
+
 // NewRouter wires all routes and returns a ready http.Handler.
 //
 // ctx is the lifetime of the background work the router starts — the cleanup,
@@ -271,6 +302,8 @@ func NewRouter(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, log 
 			SkipDBUpdate:     cfg.Scan.Trivy.SkipDBUpdate,
 			CacheDir:         cfg.Scan.Trivy.CacheDir,
 		})
+	sbomSvc := newSBOMService(cfg)
+	signingSvc := newSigningService(cfg.SBOM)
 	// Say once, at boot, what image scanning can do here. Without this the only
 	// way to learn that the binary is missing is to press a button in the UI.
 	st := scanSvc.Scanner(ctx)
@@ -366,6 +399,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, log 
 	// artifacts a registry delete does, from the same stores, with the same
 	// webhook.
 	browseH := handlers.NewBrowseHandler(formatDeps, rbacSvc)
+	sbomH := handlers.NewSBOMHandler(formatDeps, sbomSvc, cfg.HTTP.BaseURL).WithSigner(signingSvc)
 	cleanupH := handlers.NewCleanupHandler(cleanupRepo, repoRepo, cleanupSvc, log)
 	auditH := handlers.NewAuditHandler(auditRepo)
 	scanH := handlers.NewScanHandler(scanSvc).WithRBAC(componentRepo, repoRepo, rbacSvc)
@@ -784,6 +818,9 @@ func NewRouter(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, log 
 
 		// ── Vulnerability scan (trigger) ──────────────────────
 		admin.POST("/api/v1/components/:id/scan", scanH.Scan)
+		admin.POST("/api/v1/browse/repositories/:name/oci-sbom", sbomH.Generate)
+		admin.POST("/api/v1/browse/repositories/:name/oci-signature", sbomH.Sign)
+		admin.GET("/api/v1/security/sbom", sbomH.Status)
 
 		// ── Vulnerability dashboard ────────────────────────────
 		admin.GET("/api/v1/security/summary", scanH.Summary)
