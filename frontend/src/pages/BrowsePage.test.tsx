@@ -510,10 +510,12 @@ describe('BrowsePage — Docker tree', () => {
   it('lets an admin generate an SBOM and sign an OCI image on demand', async () => {
     const user = userEvent.setup()
     let publishedSBOM = false
-    const imageTree = structuredClone(dockerTree)
-    imageTree.root.children[0].children[0].children[0].artifactType = 'image'
+    // The tree is loaded by levels, so the manifest leaf — the one that says
+    // what the image is — arrives with the content of the opened image.
+    seedDockerImage('myapp', [
+      { kind: 'tag', label: 'latest', path: '/myapp/Tags/latest', imageRef: 'myapp', version: 'latest', componentId: 'dc1', artifactType: 'image' },
+    ])
     server.use(
-      http.get('/api/v1/browse/repositories/:name/docker-tree', () => HttpResponse.json(imageTree)),
       http.get('/service/rest/v1/components/:id', () => HttpResponse.json(dockerDetail)),
       http.get('/api/v1/components/:id/scan', () => new HttpResponse(null, { status: 204 })),
       http.get('/api/v1/security/sbom', () => HttpResponse.json({ syft: { state: 'ready', message: 'Syft ready' }, signingReady: true })),
