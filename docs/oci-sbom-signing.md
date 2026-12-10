@@ -22,11 +22,11 @@ sbom:
     password: "" # set NEXSPENCE_SBOM_SIGNING_PASSWORD for an encrypted key
 ```
 
-Supported Syft output formats are `spdx-json` (default) and `cyclonedx-json`. Set `default_format` to choose the UI/API default; API callers may explicitly choose either format. Syft runs with a bounded timeout and output size. For private registries, configure the same `registry.username` and `registry.password` values used by other Nexspence registry operations; credentials are passed to Syft through its registry auth environment variables.
+Supported Syft output formats are `spdx-json` (default) and `cyclonedx-json`. Set `default_format` to choose the UI/API default; API callers may explicitly choose either format. Syft runs with a bounded timeout and output size. Syft pulls from this instance with the bootstrap administrator credentials: `bootstrap.admin_username` and `bootstrap.admin_password` are handed to Syft through its registry-auth environment variables (`SYFT_REGISTRY_AUTH_USERNAME` and `SYFT_REGISTRY_AUTH_PASSWORD`), the same credentials the Trivy scanner uses.
 
 Signing accepts Cosign-compatible PEM private keys, including encrypted keys when their password is supplied through `NEXSPENCE_SBOM_SIGNING_PASSWORD` (or `sbom.signing.password`). Protect the file with owner-only permissions (for example mode `0600`); in Kubernetes, mount a Secret with a restrictive `defaultMode`. Nexspence reads the key from disk and does not return it through the API. To rotate a key, replace the mounted/file key and restart Nexspence so the signing readiness probe reloads it. Keep old public keys available to verification clients for signatures produced before rotation.
 
-Syft and signing are independent capabilities: SBOM generation needs `sbom.enabled` and a working Syft binary; signing additionally needs `sbom.signing.enabled` and a readable valid key. The admin status endpoint reports readiness without returning key contents. Disabled or unavailable tools do not prevent the registry from serving images.
+`sbom.enabled` is the master switch of the section: with it off, neither SBOM generation nor signing is available, whatever the sub-switches say. SBOM generation needs `sbom.enabled` and a working Syft binary. Signing needs `sbom.enabled` as well as the sub-switch `sbom.signing.enabled` and a readable valid key — the sub-switch arms the signer inside the section, it does not open the section. The admin status endpoint reports readiness without returning key contents. Disabled or unavailable tools do not prevent the registry from serving images.
 
 ## Use
 
@@ -43,7 +43,7 @@ Successful POST responses include `artifactDigest`, `subjectDigest`, and (for SB
 ## Troubleshooting
 
 * **SBOM controls are unavailable:** check `sbom.enabled`, `sbom.syft.bin`, executable permissions, and that the configured Syft version runs on the host. The status endpoint includes a concise readiness message.
-* **Signing controls are unavailable:** check both signing flags, the mounted PEM path, file permissions, and password for encrypted keys. The status endpoint only exposes a readiness boolean.
+* **Signing controls are unavailable:** check `sbom.enabled` and `sbom.signing.enabled`, the mounted PEM path, file permissions, and password for encrypted keys. The status endpoint only exposes a readiness boolean.
 * **Generation times out or exceeds the limit:** review `sbom.timeout` and `sbom.max_output_bytes`; address slow/unreachable registries and Syft registry credentials before increasing limits.
 * **Artifact not listed:** confirm the target is a hosted OCI repository and that its registry storage supports OCI 1.1 referrers. Check the action response and server logs for publication errors; successful responses are returned only after publication completes.
 * **Verification after key rotation:** verify with the public key corresponding to the key that signed that particular referrer. Rotation does not rewrite prior signatures.
