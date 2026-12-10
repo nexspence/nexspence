@@ -511,9 +511,11 @@ describe('BrowsePage — Docker tree', () => {
     const user = userEvent.setup()
     let publishedSBOM = false
     // The tree is loaded by levels, so the manifest leaf — the one that says
-    // what the image is — arrives with the content of the opened image.
+    // what the image is — arrives with the content of the opened image. A
+    // multi-arch image declares no artifact type of its own: the server says
+    // so with isImage, and the panel must go by that.
     seedDockerImage('myapp', [
-      { kind: 'tag', label: 'latest', path: '/myapp/Tags/latest', imageRef: 'myapp', version: 'latest', componentId: 'dc1', artifactType: 'image' },
+      { kind: 'tag', label: 'latest', path: '/myapp/Tags/latest', imageRef: 'myapp', version: 'latest', componentId: 'dc1', isImage: true },
     ])
     server.use(
       http.get('/service/rest/v1/components/:id', () => HttpResponse.json(dockerDetail)),
@@ -527,10 +529,13 @@ describe('BrowsePage — Docker tree', () => {
         })
       }),
       http.post('/api/v1/browse/repositories/:name/oci-sbom', async ({ request }) => {
-        const body = await request.json() as { imageName: string; reference: string; format: string }
-        expect(body).toEqual({ imageName: 'myapp', reference: 'latest', format: 'spdx-json' })
+        const body = await request.json() as { imageName: string; reference: string; format?: string }
+        // The panel must not choose the format: the server resolves it from the
+        // configured default, and the answer carries the format it used.
+        expect(body).toEqual({ imageName: 'myapp', reference: 'latest' })
+        expect(body).not.toHaveProperty('format')
         publishedSBOM = true
-        return HttpResponse.json({ artifactDigest: 'sha256:sbom', subjectDigest: 'sha256:abc', format: body.format }, { status: 201 })
+        return HttpResponse.json({ artifactDigest: 'sha256:sbom', subjectDigest: 'sha256:abc', format: 'cyclonedx-json' }, { status: 201 })
       }),
       http.post('/api/v1/browse/repositories/:name/oci-signature', () => HttpResponse.json({ artifactDigest: 'sha256:sig', subjectDigest: 'sha256:abc' }, { status: 201 })),
     )
@@ -540,9 +545,35 @@ describe('BrowsePage — Docker tree', () => {
     await user.click(await screen.findByText('latest'))
 
     await user.click(await screen.findByRole('button', { name: 'Generate SBOM' }))
-    expect(await screen.findByText('sha256:sbom')).toBeInTheDocument()
+    const published = await screen.findByRole('status')
+    expect(published).toHaveTextContent('sha256:sbom')
+    expect(published).toHaveTextContent('cyclonedx-json')
     await user.click(await screen.findByRole('button', { name: 'Sign image' }))
     expect(await screen.findByRole('status')).toHaveTextContent('Signature published: sha256:sig')
+  })
+
+  // The actions belong to a container image. A chart or an SBOM is not one,
+  // and the panel says nothing about an action it does not offer.
+  it('does not offer the SBOM and signing actions on a leaf that is not a container image', async () => {
+    const user = userEvent.setup()
+    seedDockerImage('myapp', [
+      { kind: 'tag', label: 'latest', path: '/myapp/Tags/latest', imageRef: 'myapp', version: 'latest', componentId: 'dc1', artifactType: 'chart', isImage: false },
+    ])
+    server.use(
+      http.get('/service/rest/v1/components/:id', () => HttpResponse.json(dockerDetail)),
+      http.get('/api/v1/components/:id/scan', () => new HttpResponse(null, { status: 204 })),
+      http.get('/api/v1/browse/repositories/:name/oci-referrers', () => HttpResponse.json({
+        repository: 'docker-hosted', image: 'myapp', subject: 'sha256:abc', source: 'local', referrers: [],
+      })),
+    )
+    renderBrowse('?repo=docker-hosted')
+    await user.click(await screen.findByText('myapp'))
+    await user.click(await screen.findByText('Tags'))
+    await user.click(await screen.findByText('latest'))
+
+    expect(await screen.findByText('Referrers')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Generate SBOM' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Sign image' })).not.toBeInTheDocument()
   })
 
   it('lists referrers of the selected tag with their friendly labels', async () => {

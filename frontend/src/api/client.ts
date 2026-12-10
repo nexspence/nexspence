@@ -538,7 +538,10 @@ export const nexspenceApi = {
 
   // On-demand SBOM generation and local signing for hosted OCI images.
   getSBOMStatus: () => apiClient.get<SBOMFeatureStatus>('/api/v1/security/sbom'),
-  generateOCISBOM: (repository: string, body: { imageName: string; reference: string; format: 'spdx-json' | 'cyclonedx-json' }) =>
+  // The format is optional on purpose: the server resolves the effective one
+  // from the request or from the configured default, and the panel must not
+  // choose one the operator configured away.
+  generateOCISBOM: (repository: string, body: { imageName: string; reference: string; format?: 'spdx-json' | 'cyclonedx-json' }) =>
     apiClient.post<OCIArtifactResponse>(
       `/api/v1/browse/repositories/${encodeURIComponent(repository)}/oci-sbom`, body,
     ),

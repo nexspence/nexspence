@@ -102,6 +102,10 @@ interface DockerTreeNode {
    *  when the server did not recognize it. Absent for components stored before
    *  the registry recorded OCI metadata. */
   artifactType?: string
+  /** The server's own answer to "is this a container image". A multi-arch
+   *  image index declares no artifact type of its own, so the label above
+   *  cannot say it. */
+  isImage?: boolean
   /** An image node of the name level: it names the image, and its content is
    *  loaded when the caller opens it. */
   lazy?: boolean
@@ -115,6 +119,7 @@ interface DockerLeafSelection {
   imageRef?: string
   version?: string
   artifactType?: string
+  isImage?: boolean
 }
 
 interface RawTreeNode {
@@ -900,12 +905,17 @@ function ReferrersSection({
     retry: false,
   })
   const generateSBOM = useMutation({
+    // No format is sent: the server resolves the effective one from the
+    // configured default, and the answer carries the format it used.
     mutationFn: () => nexspenceApi.generateOCISBOM(repository, {
-      imageName: imageRef, reference, format: 'spdx-json',
+      imageName: imageRef, reference,
     }),
     onSuccess: async (response) => {
       setActionError(null)
-      setActionMessage(`SBOM published: ${response.data.artifactDigest}`)
+      const format = response.data.format
+      setActionMessage(format
+        ? `SBOM published: ${response.data.artifactDigest} (${format})`
+        : `SBOM published: ${response.data.artifactDigest}`)
       await queryClient.invalidateQueries({ queryKey: ['ociReferrers', repository, imageRef, reference] })
     },
     onError: (err) => { setActionMessage(null); setActionError(err instanceof Error ? err.message : 'SBOM generation failed') },
@@ -1054,7 +1064,7 @@ function DockerBrowseDetailBody({
             repository={comp.repository}
             imageRef={sel.imageRef}
             reference={sel.version}
-            canOperateArtifacts={canOperateArtifacts && sel.artifactType === 'image'}
+            canOperateArtifacts={canOperateArtifacts && sel.isImage === true}
           />
         </div>
       )}
@@ -1640,6 +1650,7 @@ export default function BrowsePage() {
       imageRef: node.imageRef,
       version: node.version ?? node.label,
       artifactType: node.artifactType,
+      isImage: node.isImage,
     })
   }, [])
 
