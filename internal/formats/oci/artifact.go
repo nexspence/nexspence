@@ -126,34 +126,81 @@ func PublishArtifactWithLayerAnnotations(ctx context.Context, deps formats.Deps,
 	}
 	manifestDigest := sha256Digest(manifestBody)
 
-	if _, err := storeArtifactPart(ctx, deps, repoName, blobPath(imageName, payloadDigest), layerMediaType,
+	emptyConfig := []byte(`{}`)
+	configDigest := sha256Digest(emptyConfig)
+	pub := &publication{repoName: repoName, deps: deps}
+	if _, err := pub.store(ctx, blobPath(imageName, payloadDigest), layerMediaType,
 		base.Coords{Name: imageName, Version: payloadDigest}, payload); err != nil {
 		return nil, fmt.Errorf("store artifact payload: %w", err)
 	}
-
-	emptyConfig := []byte(`{}`)
-	configDigest := sha256Digest(emptyConfig)
-	if _, err := storeArtifactPart(ctx, deps, repoName, blobPath(imageName, configDigest), mediaTypeOCIEmpty,
+	if _, err := pub.store(ctx, blobPath(imageName, configDigest), mediaTypeOCIEmpty,
 		base.Coords{Name: imageName, Version: configDigest}, emptyConfig); err != nil {
+		pub.cleanup(ctx)
 		return nil, fmt.Errorf("store OCI artifact config: %w", err)
 	}
-	manifestPath := manifestPath(imageName, manifestDigest)
-	result, err := storeArtifactPart(ctx, deps, repoName, manifestPath, mediaTypeOCIManifest,
+	manifestAssetPath := manifestPath(imageName, manifestDigest)
+	result, err := pub.store(ctx, manifestAssetPath, mediaTypeOCIManifest,
 		base.Coords{Name: imageName, Version: manifestDigest}, manifestBody)
 	if err != nil {
+		pub.cleanup(ctx)
 		return nil, fmt.Errorf("store artifact manifest: %w", err)
 	}
 	if result == nil || result.Asset == nil {
+		pub.cleanup(ctx)
 		return nil, errors.New("store artifact manifest returned no asset")
 	}
 	meta, ok := parseManifestMeta(manifestBody)
 	if !ok {
+		pub.cleanup(ctx)
 		return nil, errors.New("constructed OCI artifact manifest could not be parsed")
 	}
 	if err := deps.Components.UpdateExtra(ctx, result.Asset.ComponentID, extraFrom(meta)); err != nil {
+		pub.cleanup(ctx)
 		return nil, fmt.Errorf("record artifact referrer metadata: %w", err)
 	}
-	return &PublishedArtifact{Digest: manifestDigest, SubjectDigest: subjectDigest, ManifestPath: manifestPath, LayerDigest: payloadDigest}, nil
+	return &PublishedArtifact{Digest: manifestDigest, SubjectDigest: subjectDigest, ManifestPath: manifestAssetPath, LayerDigest: payloadDigest}, nil
+}
+
+// publication tracks the assets one publication wrote. A later step failing
+// removes exactly those: the empty config is shared by every artifact of an
+// image and an identical payload can repeat, so removing those would break
+// an earlier publication that still points at them.
+type publication struct {
+	repoName string
+	deps     formats.Deps
+	created  []string
+}
+
+// store writes one part of the artifact and remembers it as this
+// publication's own when the path was empty before.
+func (p *publication) store(ctx context.Context, filePath, contentType string, coords base.Coords, payload []byte) (*base.StoreResult, error) {
+	existed := p.exists(ctx, filePath)
+	result, err := storeArtifactPart(ctx, p.deps, p.repoName, filePath, contentType, coords, payload)
+	if err != nil {
+		return nil, err
+	}
+	if !existed {
+		p.created = append(p.created, filePath)
+	}
+	return result, nil
+}
+
+func (p *publication) exists(ctx context.Context, filePath string) bool {
+	asset, err := p.deps.Assets.GetByPath(ctx, p.repoName, filePath)
+	return err == nil && asset != nil
+}
+
+// cleanup removes what this publication wrote. A stored artifact that
+// nothing can discover is dead weight, and a retried signature writes a
+// different manifest every time, so the orphans accumulate.
+func (p *publication) cleanup(ctx context.Context) {
+	for _, filePath := range p.created {
+		// Best effort: the failure that brought us here is the one the
+		// caller has to hear about.
+		_ = base.DeleteArtifact(ctx, p.deps, p.repoName, filePath)
+	}
+	p.created = nil
+	_ = p.deps.Components.DeleteOrphans(ctx, p.repoName)
 }
 
 func storeArtifactPart(ctx context.Context, deps formats.Deps, repoName, filePath, contentType string, coords base.Coords, payload []byte) (*base.StoreResult, error) {
