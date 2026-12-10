@@ -57,6 +57,20 @@ import (
 	"github.com/nexspence-oss/nexspence/internal/storage"
 )
 
+// newSigningService arms the local signing capability.
+//
+// sbom.enabled is the master switch of the whole section: with it off,
+// neither SBOM generation nor signing is available, whatever
+// sbom.signing.enabled says. An operator who switches the section off must
+// not leave a signing key armed behind it.
+func newSigningService(cfg config.SBOMConfig) *service.LocalSigningService {
+	return service.NewLocalSigningService(service.SigningOptions{
+		Enabled:        cfg.Enabled && cfg.Signing.Enabled,
+		PrivateKeyPath: cfg.Signing.PrivateKeyPath,
+		Password:       cfg.Signing.Password,
+	})
+}
+
 // NewRouter wires all routes and returns a ready http.Handler.
 //
 // ctx is the lifetime of the background work the router starts — the cleanup,
@@ -279,11 +293,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, log 
 		DefaultFormat:  cfg.SBOM.DefaultFormat,
 	}).WithCredentials(cfg.Bootstrap.AdminUsername, cfg.Bootstrap.AdminPassword).
 		WithRegistryURL(cfg.HTTP.BaseURL)
-	signingSvc := service.NewLocalSigningService(service.SigningOptions{
-		Enabled:        cfg.SBOM.Signing.Enabled,
-		PrivateKeyPath: cfg.SBOM.Signing.PrivateKeyPath,
-		Password:       cfg.SBOM.Signing.Password,
-	})
+	signingSvc := newSigningService(cfg.SBOM)
 	// Say once, at boot, what image scanning can do here. Without this the only
 	// way to learn that the binary is missing is to press a button in the UI.
 	st := scanSvc.Scanner(ctx)
