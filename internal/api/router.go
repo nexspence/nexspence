@@ -57,6 +57,23 @@ import (
 	"github.com/nexspence-oss/nexspence/internal/storage"
 )
 
+// newSBOMService arms the on-demand SBOM generation.
+//
+// sbom.enabled is the master switch of the whole section: with it off,
+// neither SBOM generation nor signing is available, whatever the
+// sub-switches say. The operator's sbom.default_format is carried here, so
+// the document the service produces is the one the operator asked for.
+func newSBOMService(cfg *config.Config) *service.SBOMService {
+	return service.NewSBOMService(service.SyftOptions{
+		Enabled:        cfg.SBOM.Enabled,
+		Bin:            cfg.SBOM.Syft.Bin,
+		Timeout:        cfg.SBOM.Timeout,
+		MaxOutputBytes: cfg.SBOM.MaxOutputBytes,
+		DefaultFormat:  cfg.SBOM.DefaultFormat,
+	}).WithCredentials(cfg.Bootstrap.AdminUsername, cfg.Bootstrap.AdminPassword).
+		WithRegistryURL(cfg.HTTP.BaseURL)
+}
+
 // newSigningService arms the local signing capability.
 //
 // sbom.enabled is the master switch of the whole section: with it off,
@@ -285,14 +302,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, log 
 			SkipDBUpdate:     cfg.Scan.Trivy.SkipDBUpdate,
 			CacheDir:         cfg.Scan.Trivy.CacheDir,
 		})
-	sbomSvc := service.NewSBOMService(service.SyftOptions{
-		Enabled:        cfg.SBOM.Enabled,
-		Bin:            cfg.SBOM.Syft.Bin,
-		Timeout:        cfg.SBOM.Timeout,
-		MaxOutputBytes: cfg.SBOM.MaxOutputBytes,
-		DefaultFormat:  cfg.SBOM.DefaultFormat,
-	}).WithCredentials(cfg.Bootstrap.AdminUsername, cfg.Bootstrap.AdminPassword).
-		WithRegistryURL(cfg.HTTP.BaseURL)
+	sbomSvc := newSBOMService(cfg)
 	signingSvc := newSigningService(cfg.SBOM)
 	// Say once, at boot, what image scanning can do here. Without this the only
 	// way to learn that the binary is missing is to press a button in the UI.

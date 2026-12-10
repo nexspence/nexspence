@@ -422,7 +422,7 @@ Every release is listed in **[CHANGELOG.md](CHANGELOG.md)**.
 | 69 | Blob GC — age-gated orphan collection, global cron scheduler, UI panel | ✓ complete |
 | 70 | OpenTelemetry tracing — spans across API, proxy and background jobs, trace_id in structured logs | ✓ complete |
 | CLI | [`nxs` CLI](https://github.com/nexspence/nxs) — terminal & CI/CD client, v0.1.0 | ✓ complete |
-| next | — | — |
+| 71 | SBOM generation, cosign image signing — on-demand OCI 1.1 referrers bound to the subject digest | ✓ complete |
 
 ---
 

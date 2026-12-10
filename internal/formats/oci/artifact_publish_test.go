@@ -1,6 +1,8 @@
 package oci_test
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"sort"
 	"testing"
@@ -113,4 +115,68 @@ func assetPaths(t *testing.T, deps formats.Deps, repoName string) []string {
 	}
 	sort.Strings(paths)
 	return paths
+}
+
+// A failed publication must not take an earlier publication's assets with it.
+// The empty config is shared by every artifact of an image and an identical
+// payload repeats, so the cleanup may only remove what this publication
+// actually created. Removing more would delete the config, the payload or
+// the manifest a client is still pulling, while the referrers index keeps
+// advertising the artifact whose bytes are gone.
+func TestPublishArtifact_FailedSecondPublicationKeepsEarlierArtifacts(t *testing.T) {
+	cases := map[string]string{
+		// A different payload writes a new payload blob and a new manifest,
+		// but shares the empty config with every other artifact of the image.
+		"different payload": `{"spdxVersion":"SPDX-2.3","name":"other"}`,
+		// The identical artifact repeats every path: payload, config and
+		// manifest.
+		"identical artifact": sbomPayload,
+	}
+	for name, secondPayload := range cases {
+		t.Run(name, func(t *testing.T) {
+			repo := hostedOCIRepo("r1", "oci-hosted")
+			r, deps := setupWithDeps(repo)
+			subjectDigest := pushManifestBody(t, r, repo.Name, "app/service", "1.2.3", helmChartManifest)
+
+			first, err := oci.PublishArtifact(t.Context(), deps, repo.Name, "app/service", subjectDigest,
+				"application/spdx+json", "application/spdx+json", []byte(sbomPayload))
+			require.NoError(t, err)
+
+			// The referrer registration is the step that fails after the
+			// payload, the config and the manifest are already stored.
+			comps, ok := deps.Components.(*testutil.ComponentRepo)
+			require.True(t, ok)
+			comps.UpdateExtraErr = errors.New("db is down")
+
+			_, err = oci.PublishArtifact(t.Context(), deps, repo.Name, "app/service", subjectDigest,
+				"application/spdx+json", "application/spdx+json", []byte(secondPayload))
+			require.Error(t, err, "the second publication must fail")
+
+			assert.True(t, assetStored(t, deps, repo.Name, first.ManifestPath),
+				"the earlier publication's manifest must survive the failed one")
+			assert.True(t, assetStored(t, deps, repo.Name, "/blobs/app/service/"+first.LayerDigest),
+				"the earlier publication's payload must survive the failed one")
+			assert.True(t, assetStored(t, deps, repo.Name, "/blobs/app/service/"+emptyConfigDigest()),
+				"the empty config every artifact of the image names must survive the failed one")
+
+			referrers, err := deps.Components.ListOCIReferrers(t.Context(), []string{repo.Name}, "app/service", subjectDigest)
+			require.NoError(t, err)
+			require.Len(t, referrers, 1, "the earlier publication must still be listed as a referrer")
+			assert.Equal(t, first.Digest, referrers[0].Version)
+		})
+	}
+}
+
+// assetStored reports whether the path is still stored in the repository.
+func assetStored(t *testing.T, deps formats.Deps, repoName, path string) bool {
+	t.Helper()
+	asset, err := deps.Assets.GetByPath(t.Context(), repoName, path)
+	return err == nil && asset != nil
+}
+
+// emptyConfigDigest is the digest of the OCI empty config ("{}") that every
+// artifact of an image names in its config descriptor.
+func emptyConfigDigest() string {
+	sum := sha256.Sum256([]byte(`{}`))
+	return "sha256:" + hex.EncodeToString(sum[:])
 }
