@@ -84,7 +84,7 @@ func TestSBOMGenerateBoundsOutputAndSanitizesErrors(t *testing.T) {
 	}
 	_, err := svc.Generate(context.Background(), "image:tag", "")
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "exceeds configured limit")
+	assert.Contains(t, err.Error(), "exceeds the configured limit")
 	assert.NotContains(t, err.Error(), "alice")
 	assert.NotContains(t, err.Error(), "s3cret")
 }

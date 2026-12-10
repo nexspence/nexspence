@@ -50,6 +50,8 @@ func BuildArtifactManifest(artifactType, subjectMediaType, subjectDigest string,
 	return BuildArtifactManifestWithLayerAnnotations(artifactType, subjectMediaType, subjectDigest, subjectSize, layerMediaType, layerDigest, layerSize, nil)
 }
 
+// BuildArtifactManifestWithLayerAnnotations builds the manifest of an OCI 1.1
+// artifact whose single layer carries the annotations a signature needs.
 func BuildArtifactManifestWithLayerAnnotations(artifactType, subjectMediaType, subjectDigest string, subjectSize int64, layerMediaType, layerDigest string, layerSize int64, layerAnnotations map[string]string) ([]byte, error) {
 	if strings.TrimSpace(artifactType) == "" || strings.TrimSpace(layerMediaType) == "" {
 		return nil, errors.New("artifact type and layer media type are required")
@@ -83,6 +85,8 @@ func PublishArtifact(ctx context.Context, deps formats.Deps, repoName, imageName
 	return PublishArtifactWithLayerAnnotations(ctx, deps, repoName, imageName, subjectDigest, artifactType, layerMediaType, payload, nil)
 }
 
+// PublishArtifactWithLayerAnnotations stores an artifact whose payload layer
+// carries the given annotations, bound to the immutable subject digest.
 func PublishArtifactWithLayerAnnotations(ctx context.Context, deps formats.Deps, repoName, imageName, subjectDigest, artifactType, layerMediaType string, payload []byte, layerAnnotations map[string]string) (*PublishedArtifact, error) {
 	if strings.TrimSpace(repoName) == "" || !validOCIImageName(imageName) {
 		return nil, errors.New("repository and valid OCI image name are required")

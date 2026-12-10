@@ -28,10 +28,13 @@ type SBOMHandler struct {
 	baseURL string
 }
 
+// NewSBOMHandler builds the handler that serves the SBOM and signature
+// actions. The signing service is optional and may be attached later.
 func NewSBOMHandler(deps formats.Deps, svc *service.SBOMService, baseURL string) *SBOMHandler {
 	return &SBOMHandler{deps: deps, svc: svc, baseURL: strings.TrimSpace(baseURL)}
 }
 
+// WithSigner attaches the local signing service so the handler can sign.
 func (h *SBOMHandler) WithSigner(signer *service.LocalSigningService) *SBOMHandler {
 	h.signer = signer
 	return h
@@ -210,11 +213,11 @@ func (h *SBOMHandler) subjectDigest(ctx context.Context, repoName, imageName, re
 	}
 	store, err := base.AssetPhysicalStore(ctx, h.deps, pinned)
 	if err != nil {
-		return "", fmt.Errorf("%w: %v", errSubjectRead, err)
+		return "", fmt.Errorf("%w: %w", errSubjectRead, err)
 	}
 	reader, _, err := store.Get(ctx, pinned.BlobKey)
 	if err != nil {
-		return "", fmt.Errorf("%w: %v", errSubjectRead, err)
+		return "", fmt.Errorf("%w: %w", errSubjectRead, err)
 	}
 	body, readErr := io.ReadAll(io.LimitReader(reader, (4<<20)+1))
 	closeErr := reader.Close()

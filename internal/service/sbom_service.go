@@ -12,8 +12,12 @@ import (
 	"time"
 )
 
+// ErrSBOMOutputLimit reports that Syft produced more output than the
+// configured cap allows, so the document was discarded instead of truncated.
 var ErrSBOMOutputLimit = errors.New("SBOM output exceeded configured limit")
 
+// The formats the service can produce. Syft writes both of them as JSON, and
+// the SPDX one is the default because it is the format the ecosystem reads.
 const (
 	SBOMFormatSPDXJSON      = "spdx-json"
 	SBOMFormatCycloneDXJSON = "cyclonedx-json"
@@ -42,6 +46,8 @@ type SBOMService struct {
 	runner            syftRunner
 }
 
+// NewSBOMService builds the on-demand SBOM service. It fills in the defaults
+// the operator left out, so a partially configured instance still starts.
 func NewSBOMService(options SyftOptions) *SBOMService {
 	if options.Bin == "" {
 		options.Bin = "syft"
@@ -96,6 +102,8 @@ func (s *SBOMService) Status(ctx context.Context) ScannerStatus {
 	}
 	probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
+	// #nosec G204 — the binary is an operator-configured path resolved through
+	// exec.LookPath, and the only argument is a fixed literal.
 	out, err := exec.CommandContext(probeCtx, resolved, "version").CombinedOutput()
 	if err != nil {
 		return ScannerStatus{State: ScannerBroken, Path: resolved, Message: "Syft found at " + resolved + " but will not run: " + boundedText(out, maxSyftErrorBytes)}
@@ -121,7 +129,7 @@ func (s *SBOMService) Generate(ctx context.Context, imageRef, format string) ([]
 	}
 	bin, err := exec.LookPath(s.options.Bin)
 	if err != nil {
-		return nil, fmt.Errorf("Syft not found: %s", s.options.Bin)
+		return nil, fmt.Errorf("the Syft executable was not found: %s", s.options.Bin)
 	}
 	callCtx, cancel := context.WithTimeout(ctx, s.options.Timeout)
 	defer cancel()
@@ -130,20 +138,20 @@ func (s *SBOMService) Generate(ctx context.Context, imageRef, format string) ([]
 		syftEnv(os.Environ(), s.registryAuthority, s.registryUseHTTP, s.username, s.password),
 		s.options.MaxOutputBytes)
 	if int64(len(out)) > s.options.MaxOutputBytes || errors.Is(runErr, ErrSBOMOutputLimit) {
-		return nil, fmt.Errorf("Syft output exceeds configured limit of %d bytes", s.options.MaxOutputBytes)
+		return nil, fmt.Errorf("the SBOM output exceeds the configured limit of %d bytes", s.options.MaxOutputBytes)
 	}
 	if runErr != nil {
 		if errors.Is(callCtx.Err(), context.DeadlineExceeded) {
-			return nil, fmt.Errorf("Syft timed out after %s", s.options.Timeout)
+			return nil, fmt.Errorf("the SBOM generation timed out after %s", s.options.Timeout)
 		}
 		message := sanitizeSyftText(strings.TrimSpace(string(stderr)), s.username, s.password)
 		if message == "" {
 			message = "process failed"
 		}
-		return nil, fmt.Errorf("Syft failed: %s", boundedText([]byte(message), maxSyftErrorBytes))
+		return nil, fmt.Errorf("the Syft run failed: %s", boundedText([]byte(message), maxSyftErrorBytes))
 	}
 	if len(out) == 0 {
-		return nil, errors.New("Syft returned an empty SBOM")
+		return nil, errors.New("the Syft run produced an empty SBOM")
 	}
 	return out, nil
 }
@@ -220,9 +228,9 @@ func sanitizeSyftText(message, username, password string) string {
 	return message
 }
 
-func boundedText(data []byte, max int) string {
-	if len(data) > max {
-		return string(data[:max]) + "…"
+func boundedText(data []byte, limit int) string {
+	if len(data) > limit {
+		return string(data[:limit]) + "…"
 	}
 	return string(data)
 }

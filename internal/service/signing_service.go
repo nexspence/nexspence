@@ -19,18 +19,23 @@ import (
 	"github.com/sigstore/sigstore/pkg/cryptoutils"
 )
 
+// The artifact types and annotation a cosign-compatible signature uses. The
+// annotation carries the signature, the layer carries the signed payload.
 const (
 	CosignSignatureArtifactType  = "application/vnd.dev.cosign.artifact.sig.v1+json"
 	CosignSimpleSigningMediaType = "application/vnd.dev.cosign.simplesigning.v1+json"
 	CosignSignatureAnnotation    = "dev.cosignproject.cosign/signature"
 )
 
+// SigningOptions describes where the operator keeps the private key.
 type SigningOptions struct {
 	Enabled        bool
 	PrivateKeyPath string
 	Password       string
 }
 
+// SignatureResult is the published form of one signature: the payload that
+// was signed, the signature over it, and the artifact types to publish them.
 type SignatureResult struct {
 	Payload        []byte
 	Signature      string
@@ -38,8 +43,11 @@ type SignatureResult struct {
 	LayerMediaType string
 }
 
+// LocalSigningService signs image digests with a key the operator manages.
 type LocalSigningService struct{ options SigningOptions }
 
+// NewLocalSigningService builds the signing service from the operator's
+// configuration.
 func NewLocalSigningService(options SigningOptions) *LocalSigningService {
 	return &LocalSigningService{options: options}
 }
@@ -121,6 +129,8 @@ func loadLocalSigner(path, password string) (crypto.Signer, error) {
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
 		return nil, errors.New("key file is missing, not regular, or has group/world permissions")
 	}
+	// #nosec G304 — the path comes from the operator's own configuration, and
+	// the file was checked to be a regular file without group/world access.
 	data, err := os.ReadFile(path)
 	if err != nil || len(data) > 1<<20 {
 		return nil, errors.New("key file could not be read or exceeds 1 MiB")
