@@ -4,10 +4,10 @@ package helm
 // searches. Hosted members always answer 200 (even with empty entries), so
 // first-non-404 fan-out hid every proxy behind the first hosted repo. Merging
 // unions chart entries across members; first member wins per name+version.
-// Download URLs minted at /repository/<member>/ are re-rooted at the group
-// so helm pull stays on the group URL. Off-host GitHub release URLs are
-// rewritten onto the member by the proxy (then re-rooted here) so the tarball
-// is fetched through Nexspence and cached.
+// Member download URLs are repository-relative (see links.go), so they
+// resolve against the group URL and helm pull stays on the group. Off-host
+// GitHub release URLs are rewritten onto the member by the proxy so the
+// tarball is fetched through Nexspence and cached.
 
 import (
 	"fmt"
@@ -95,8 +95,9 @@ func (h *Handler) MergeGroupIndex(groupName, _ string, parts []formats.GroupInde
 	return out, "application/yaml", nil
 }
 
-// rewriteChartURLsToGroup re-roots urls that the member handler minted under
-// /repository/<member>/ so the client keeps talking to the group.
+// rewriteChartURLsToGroup re-roots urls under /repository/<member>/ at the
+// group. The member handlers no longer mint such URLs (links.go); this keeps a
+// root-relative entry from reaching the client with the member's path.
 func rewriteChartURLsToGroup(chart map[string]any, member, groupName string) {
 	urls, ok := chart["urls"].([]any)
 	if !ok {
