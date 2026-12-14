@@ -23,5 +23,5 @@ func TestHelm_IndexListsEveryVersion(t *testing.T) {
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/repository/charts-many/index.yaml", nil))
 	require.Equal(t, http.StatusOK, w.Code)
-	assert.Equal(t, n, strings.Count(w.Body.String(), "version: 1.0."), "every version is listed")
+	assert.Equal(t, n, strings.Count(w.Body.String(), `"version":"1.0.`), "every version is listed")
 }

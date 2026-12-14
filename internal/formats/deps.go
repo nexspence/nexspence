@@ -67,9 +67,8 @@ type Deps struct {
 	// MaxRewrittenMetadataBytes bounds buffered proxy metadata. Non-positive
 	// values use the default 32 MiB cap, including zero-value test configs.
 	MaxRewrittenMetadataBytes int64
-	// HelmIndexCacheTTL is how long a Helm proxy reuses an upstream index.yaml
-	// when resolving where a chart tarball comes from (config helm.index_cache_ttl).
-	// 0 fetches the index per lookup.
+	// HelmIndexCacheTTL, when positive, replaces the default metadata_max_age
+	// of Helm proxy repositories (config helm.index_cache_ttl).
 	HelmIndexCacheTTL time.Duration
 	// TerraformSigningKey is the path to the OpenPGP private key that signs the
 	// checksum document of a hosted provider version. Empty means unsigned.
