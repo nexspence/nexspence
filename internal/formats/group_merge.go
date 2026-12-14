@@ -141,6 +141,22 @@ type GroupIndexSourceVariants interface {
 	DecodeGroupIndexMember(path string, body []byte) ([]byte, error)
 }
 
+// GroupIndexServer is optionally implemented, instead of GroupIndexMerger, by
+// formats that answer a group's index from a copy they keep up to date
+// themselves rather than the group asking every member on every request — the
+// way a Helm group's index is built in the background from tens of proxied
+// catalogs.
+type GroupIndexServer interface {
+	// GroupIndexServed maps a requested path to the member index it stands
+	// for, the path the routing rules are checked against, and reports
+	// whether path is an index the format answers for a group itself.
+	GroupIndexServed(path string) (source string, ok bool)
+	// ServeGroupIndex answers the group's index at path. members are the
+	// members whose routing rules, the group's and their own, let source
+	// through, in priority order (hosted first).
+	ServeGroupIndex(c *gin.Context, group *domain.Repository, members []*domain.Repository, path string)
+}
+
 // GroupIndexLocalReader handles group-owned metadata that must not be
 // forwarded to any member (e.g. a group's own signing key).
 type GroupIndexLocalReader interface {

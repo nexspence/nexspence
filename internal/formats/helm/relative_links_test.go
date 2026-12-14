@@ -77,7 +77,7 @@ func TestHelm_HostedIndex_ChartURLIsRepoRelative(t *testing.T) {
 		uploadMultipart(r, "helm-rel-hosted", "widget-1.2.3.tgz", "widget"))
 
 	body := indexYAML(t, r, "helm-rel-hosted")
-	assert.Contains(t, body, "- widget-1.2.3.tgz",
+	assert.Contains(t, body, `"urls":["widget-1.2.3.tgz"]`,
 		"the chart URL must be repository-relative")
 	assert.NotContains(t, body, "/repository/",
 		"a root-relative URL is doubled by helm 3 for a registered repository")
@@ -109,7 +109,7 @@ generated: "2024-01-01T00:00:00Z"
 	r := setupWithBaseURL(repo, wrongBaseURL)
 
 	body := indexYAML(t, r, "helm-rel-proxy")
-	assert.Contains(t, body, "- widget-1.2.3.tgz",
+	assert.Contains(t, body, `"urls":["widget-1.2.3.tgz"]`,
 		"the rewritten chart URL must be repository-relative")
 	assert.NotContains(t, body, "/repository/",
 		"a root-relative URL is doubled by helm 3 for a registered repository")
@@ -157,7 +157,7 @@ generated: "2024-01-01T00:00:00Z"
 	normal := serve("localhost")
 	foreign := serve("myrepo.ru")
 
-	assert.Contains(t, string(normal), "urls:",
+	assert.Contains(t, string(normal), `"urls":`,
 		"the comparison must not be vacuous: the index carries links")
 	assert.Equal(t, normal, foreign,
 		"the served index must not depend on the request's Host header")

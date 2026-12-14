@@ -245,12 +245,19 @@ func rewrittenMetadataLimit(d formats.Deps) int64 {
 // Handlers call this for metadata/index paths and pass the result as the maxAge
 // argument to ServeGET; for immutable artifact paths they pass 0 instead.
 func MetadataMaxAge(repo *domain.Repository) time.Duration {
+	return MetadataMaxAgeOr(repo, DefaultMetadataMaxAge)
+}
+
+// MetadataMaxAgeOr is MetadataMaxAge with the default supplied by the caller:
+// a format whose operators set its own default (helm.index_cache_ttl) passes
+// it here, and a repository's own metadata_max_age still wins over it.
+func MetadataMaxAgeOr(repo *domain.Repository, fallback time.Duration) time.Duration {
 	if repo == nil || repo.ProxyConfig == nil {
-		return DefaultMetadataMaxAge
+		return fallback
 	}
 	raw, ok := repo.ProxyConfig["metadata_max_age"]
 	if !ok {
-		return DefaultMetadataMaxAge
+		return fallback
 	}
 	var secs float64
 	switch v := raw.(type) {
@@ -265,20 +272,20 @@ func MetadataMaxAge(repo *domain.Repository) time.Duration {
 	case json.Number:
 		f, err := v.Float64()
 		if err != nil {
-			return DefaultMetadataMaxAge
+			return fallback
 		}
 		secs = f
 	case string:
 		f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
 		if err != nil {
-			return DefaultMetadataMaxAge
+			return fallback
 		}
 		secs = f
 	default:
-		return DefaultMetadataMaxAge
+		return fallback
 	}
 	if secs <= 0 {
-		return DefaultMetadataMaxAge
+		return fallback
 	}
 	return time.Duration(secs * float64(time.Second))
 }

@@ -168,7 +168,7 @@ func TestGroupMerge_HelmTarballSkipsForbiddenMember(t *testing.T) {
 	idx := get(r, "/repository/helm/index.yaml")
 	require.Equal(t, http.StatusOK, idx.Code, idx.Body.String())
 	assert.Contains(t, idx.Body.String(), "ingress")
-	assert.Contains(t, idx.Body.String(), "- ingress-4.0.0.tgz")
+	assert.Contains(t, idx.Body.String(), `"urls":["ingress-4.0.0.tgz"]`)
 
 	w := get(r, "/repository/helm/ingress-4.0.0.tgz")
 	assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
@@ -177,8 +177,13 @@ func TestGroupMerge_HelmTarballSkipsForbiddenMember(t *testing.T) {
 
 	page, err := comps.List(t.Context(), "helm-remote-ok", 100, 0)
 	require.NoError(t, err)
-	require.Len(t, page.Items, 1, "tarball must be cached on the member that served it")
-	assert.Equal(t, "ingress", page.Items[0].Name)
+	var charts []string
+	for _, c := range page.Items {
+		if c.Name != "index.yaml" {
+			charts = append(charts, c.Name)
+		}
+	}
+	assert.Equal(t, []string{"ingress"}, charts, "tarball must be cached on the member that served it")
 }
 
 // A member whose index.yaml cannot be read either — a private remote answering

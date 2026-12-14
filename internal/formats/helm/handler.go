@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"gopkg.in/yaml.v3"
 
 	"github.com/nexspence-oss/nexspence/internal/domain"
 	"github.com/nexspence-oss/nexspence/internal/formats"
@@ -33,11 +32,12 @@ import (
 type Handler struct {
 	deps    formats.Deps
 	indexes *chartIndexCache
+	groups  *groupIndexes
 }
 
 // New creates a Helm format Handler with the given dependencies.
 func New(deps formats.Deps) *Handler {
-	return &Handler{deps: deps, indexes: newChartIndexCache()}
+	return &Handler{deps: deps, indexes: newChartIndexCache(), groups: newGroupIndexes()}
 }
 
 // Name returns the format identifier.
@@ -55,7 +55,7 @@ func (h *Handler) ServeHTTP(c *gin.Context) {
 			return
 		}
 		if (c.Request.Method == http.MethodGet || c.Request.Method == http.MethodHead) && p == "/index.yaml" {
-			h.fetchAndRewriteHelmIndex(c, repo)
+			h.serveProxyIndex(c, repo)
 			return
 		}
 		// The request path may be nested (charts/mychart-1.2.3.tgz), so the component
@@ -124,47 +124,55 @@ func (h *Handler) ServeHTTP(c *gin.Context) {
 }
 
 func (h *Handler) serveIndex(c *gin.Context, repoName string) {
-	// Every chart version, not one page of 500: a longer index.yaml was cut
-	// short and helm could not resolve the rest (#617).
-	comps, err := base.AllComponents(c.Request.Context(), h.deps.Components, repoName)
+	charts, err := h.hostedCharts(c.Request.Context(), repoName)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
+	}
+	var list chartList
+	for _, chart := range charts {
+		list.add(chart)
+	}
+	var buf bytes.Buffer
+	if _, err := writeChartIndex(&buf, &list, nil, time.Now()); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.Data(http.StatusOK, "application/yaml", buf.Bytes())
+}
+
+// hostedCharts lists a hosted repository's chart versions as index entries.
+func (h *Handler) hostedCharts(ctx context.Context, repoName string) ([]encodedChart, error) {
+	// Every chart version, not one page of 500: a longer index.yaml was cut
+	// short and helm could not resolve the rest (#617).
+	comps, err := base.AllComponents(ctx, h.deps.Components, repoName)
+	if err != nil {
+		return nil, err
 	}
 
 	type chartEntry struct {
-		Name        string    `yaml:"name"`
-		Version     string    `yaml:"version"`
-		Description string    `yaml:"description,omitempty"`
-		Created     time.Time `yaml:"created"`
-		URLs        []string  `yaml:"urls"`
-		Digest      string    `yaml:"digest,omitempty"`
+		Name        string    `json:"name"`
+		Version     string    `json:"version"`
+		Description string    `json:"description,omitempty"`
+		Created     time.Time `json:"created"`
+		URLs        []string  `json:"urls"`
+		Digest      string    `json:"digest,omitempty"`
 	}
 
-	entries := map[string][]chartEntry{}
+	charts := make([]encodedChart, 0, len(comps))
 	for _, comp := range comps {
-		tgzName := comp.Name + "-" + comp.Version + ".tgz"
-		url := chartLink(tgzName)
-		entries[comp.Name] = append(entries[comp.Name], chartEntry{
+		raw, err := encodeJSON(chartEntry{
 			Name:    comp.Name,
 			Version: comp.Version,
 			Created: comp.CreatedAt,
-			URLs:    []string{url},
+			URLs:    []string{chartLink(comp.Name + "-" + comp.Version + ".tgz")},
 		})
+		if err != nil {
+			return nil, err
+		}
+		charts = append(charts, encodedChart{name: comp.Name, version: comp.Version, raw: raw, isChart: true})
 	}
-
-	index := map[string]any{
-		"apiVersion": "v1",
-		"entries":    entries,
-		"generated":  time.Now().UTC().Format(time.RFC3339),
-	}
-
-	data, err := yaml.Marshal(index)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	c.Data(http.StatusOK, "application/yaml", data)
+	return charts, nil
 }
 
 // handleUpload stores an uploaded chart. pathFilename, when non-empty (PUT to the
@@ -256,22 +264,36 @@ func (h *Handler) serveFile(c *gin.Context, repoName, filePath string) {
 	c.DataFromReader(http.StatusOK, asset.SizeBytes, "application/x-tar", rc, nil)
 }
 
-// fetchAndRewriteHelmIndex fetches index.yaml from upstream, rewrites chart download
-// URLs to point to this proxy, and returns the patched YAML to the client.
-// The index is not cached — it is always fetched live so new upstream charts appear promptly.
-func (h *Handler) fetchAndRewriteHelmIndex(c *gin.Context, repo *domain.Repository) {
+// serveProxyIndex serves the upstream index.yaml with its chart download URLs
+// rewritten onto this proxy. The catalog comes from the stored copy of the
+// upstream index (see indexcache.go): it lags upstream by about the
+// repository's metadata_max_age, and is served while upstream is down.
+func (h *Handler) serveProxyIndex(c *gin.Context, repo *domain.Repository) {
 	remoteBase, err := repoproxy.RemoteURL(repo)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 
-	index, err := fetchHelmIndexDoc(c.Request.Context(), repo, remoteBase)
+	index, err := h.servedIndex(c.Request.Context(), repo, remoteBase)
 	if err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
 		return
 	}
+	c.Header("Content-Type", "application/yaml")
+	if c.Request.Method == http.MethodHead {
+		c.Header("Content-Length", fmt.Sprintf("%d", index.size()))
+		c.Status(http.StatusOK)
+		return
+	}
+	c.Status(http.StatusOK)
+	_, _ = index.writeTo(c.Writer)
+}
 
+// rewriteServedIndex turns an upstream index document into the catalog this
+// proxy serves: versions younger than the minimum package age dropped, chart
+// download URLs rewritten onto the proxy. It rewrites index in place.
+func rewriteServedIndex(repo *domain.Repository, remoteBase string, index map[string]any) (*encodedIndex, error) {
 	// Versions younger than the minimum package age are not offered (#643).
 	if minAge := repoproxy.MinimumPackageAge(repo); minAge > 0 {
 		logUndatedCharts(repo, filterIndexByAge(index, time.Now().Add(-minAge)))
@@ -303,17 +325,7 @@ func (h *Handler) fetchAndRewriteHelmIndex(c *gin.Context, repo *domain.Reposito
 		}
 	}
 
-	data, err := yaml.Marshal(index)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	if c.Request.Method == http.MethodHead {
-		c.Header("Content-Length", fmt.Sprintf("%d", len(data)))
-		c.Status(http.StatusOK)
-		return
-	}
-	c.Data(http.StatusOK, "application/yaml", data)
+	return newEncodedIndex(index)
 }
 
 func normPath(p string) string {
@@ -481,7 +493,7 @@ func (w forbidAsNotFound) WriteHeader(code int) {
 // in-subtree entries store an empty origin so the path stays on remote_url
 // (https stays https even when the index lists http://). Off-host and sibling
 // entries keep the absolute origin. The lookup key is the rewritten local path
-// fetchAndRewriteHelmIndex emits. On a group member, a readable index that
+// serveProxyIndex emits. On a group member, a readable index that
 // does not list the path is a 404. A direct request falls through to path
 // forwarding: some remotes serve versions the index omits.
 func (h *Handler) proxyChartUpstream(c *gin.Context, repo *domain.Repository, reqPath string) (origin, name, version string) {
@@ -525,33 +537,6 @@ func (h *Handler) originForRequestPath(ctx context.Context, repo *domain.Reposit
 		return chartOrigin{}, false, true
 	}
 	return o, true, true
-}
-
-func fetchHelmIndexDoc(ctx context.Context, repo *domain.Repository, remoteBase string) (map[string]any, error) {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, remoteBase+"/index.yaml", nil)
-	if err != nil {
-		return nil, fmt.Errorf("invalid upstream URL: %w", err)
-	}
-	if req.Header.Get("User-Agent") == "" {
-		req.Header.Set("User-Agent", "Nexspence/1.0 (proxy)")
-	}
-	repoproxy.SetUpstreamAuth(req, repo)
-	resp, err := repoproxy.ClientFor(repo).Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("upstream fetch failed: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("upstream returned %d", resp.StatusCode)
-	}
-	var index map[string]any
-	if err := yaml.NewDecoder(resp.Body).Decode(&index); err != nil {
-		return nil, fmt.Errorf("invalid upstream index.yaml: %w", err)
-	}
-	return index, nil
 }
 
 func resolvedUpstreamChartURL(rawURL, remoteBase string) string {
