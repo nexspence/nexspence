@@ -194,17 +194,8 @@ func (h *Handler) serveGet(c *gin.Context) {
 	// instead of first-non-404: a single member's index would hide the others,
 	// and formats whose "not found" is an empty 200 would shadow every member
 	// behind them (#99).
-	if merger, ok := h.formatRegistry[string(repoDef.Format)].(formats.GroupIndexMerger); ok {
-		if source, isIndex := merger.GroupIndexSourcePath(filePath); isIndex {
-			if validator, ok := merger.(formats.GroupIndexRequestValidator); ok {
-				if err := validator.ValidateGroupIndexRequest(c, filePath); err != nil {
-					c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-					return
-				}
-			}
-			h.serveMergedIndex(c, repoDef, members, rule, merger, source, filePath)
-			return
-		}
+	if h.serveIndex(c, repoDef, members, rule, filePath) {
+		return
 	}
 
 	var fault *memberFault
@@ -285,6 +276,38 @@ func (h *Handler) serveGet(c *gin.Context) {
 	})
 }
 
+// serveIndex answers filePath when it is an index document the format merges
+// across members, or builds for the group itself, and reports whether it did.
+func (h *Handler) serveIndex(c *gin.Context, repoDef *domain.Repository, members []string,
+	rule *domain.RoutingRule, filePath string,
+) bool {
+	format := h.formatRegistry[string(repoDef.Format)]
+	if server, ok := format.(formats.GroupIndexServer); ok {
+		source, isIndex := server.GroupIndexServed(filePath)
+		if !isIndex {
+			return false
+		}
+		server.ServeGroupIndex(c, repoDef, h.indexMembers(c.Request.Context(), members, repoDef, rule, source), filePath)
+		return true
+	}
+	merger, ok := format.(formats.GroupIndexMerger)
+	if !ok {
+		return false
+	}
+	source, isIndex := merger.GroupIndexSourcePath(filePath)
+	if !isIndex {
+		return false
+	}
+	if validator, ok := merger.(formats.GroupIndexRequestValidator); ok {
+		if err := validator.ValidateGroupIndexRequest(c, filePath); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return true
+		}
+	}
+	h.serveMergedIndex(c, repoDef, members, rule, merger, source, filePath)
+	return true
+}
+
 // truncatedMemberResponse reports whether a member's answer promises more
 // bytes than it delivered: a 2xx response whose Content-Length is larger than
 // the body the member actually wrote.
@@ -339,6 +362,25 @@ func (h *Handler) eligibleMembers(ctx context.Context, members []string, groupDe
 		}
 	}
 	return append(hosted, rest...)
+}
+
+// indexMembers resolves the members a merge of the index at source would ask:
+// the eligible members whose routing rules, the group's and their own, let the
+// index through.
+func (h *Handler) indexMembers(ctx context.Context, members []string, groupDef *domain.Repository,
+	rule *domain.RoutingRule, source string,
+) []*domain.Repository {
+	if !formats.RuleAllows(rule, source) {
+		return nil
+	}
+	var out []*domain.Repository
+	for _, memberRepo := range h.eligibleMembers(ctx, members, groupDef) {
+		if !formats.ProxyRuleAllows(ctx, h.deps.RoutingRules, memberRepo, http.MethodGet, source) {
+			continue
+		}
+		out = append(out, memberRepo)
+	}
+	return out
 }
 
 // eligibleMember resolves a member repo eligible for fan-out: online,

@@ -1,15 +1,16 @@
 package helm_test
 
-// #821: every URL the client is expected to follow must be root-relative.
+// #821: every URL the client is expected to follow must carry no host.
 // The server mints links from http.base_url, which is the server's own
 // configuration — behind a reverse proxy it is not the host the client
-// reached, so the link points somewhere unreachable. A root-relative path
-// carries no host and resolves against the host the client already used.
+// reached, so the link points somewhere unreachable. A path without a host
+// resolves against the repository URL the client already used.
 //
-// Helm resolves an index.yaml `urls:` entry as a URL reference against the
-// repository URL (helm.sh/helm/v3/pkg/repo.ResolveReferenceURL), so a path
-// without a host is enough — verified against helm 4.1.4: `helm pull` fetches
-// a chart whose entry carries a root-relative urls path.
+// The path is relative to the repository, not to the server root: Helm 3
+// joins an entry onto the URL of a repository registered with `helm repo add`
+// (path.Join in pkg/downloader/manager.go normalizeURL), so a root-relative
+// "/repository/<repo>/x.tgz" would be fetched from
+// "/repository/<repo>/repository/<repo>/x.tgz". See links.go.
 
 import (
 	"fmt"
@@ -67,8 +68,8 @@ func indexYAML(t *testing.T, r *gin.Engine, repoName string) string {
 	return w.Body.String()
 }
 
-// The hosted index names each chart with a root-relative download URL.
-func TestHelm_HostedIndex_ChartURLIsRootRelative(t *testing.T) {
+// The hosted index names each chart with a repository-relative download URL.
+func TestHelm_HostedIndex_ChartURLIsRepoRelative(t *testing.T) {
 	repo := testutil.SimpleRepo("helm-rel-hosted", "helm")
 	r := setupWithBaseURL(repo, wrongBaseURL)
 
@@ -76,14 +77,16 @@ func TestHelm_HostedIndex_ChartURLIsRootRelative(t *testing.T) {
 		uploadMultipart(r, "helm-rel-hosted", "widget-1.2.3.tgz", "widget"))
 
 	body := indexYAML(t, r, "helm-rel-hosted")
-	assert.Contains(t, body, "/repository/helm-rel-hosted/widget-1.2.3.tgz",
-		"the chart URL must be root-relative")
+	assert.Contains(t, body, `"urls":["widget-1.2.3.tgz"]`,
+		"the chart URL must be repository-relative")
+	assert.NotContains(t, body, "/repository/",
+		"a root-relative URL is doubled by helm 3 for a registered repository")
 	assertNoAbsoluteURL(t, body)
 }
 
 // The proxied index is rewritten the same way: the upstream's own URL becomes
 // a path under this repository, with no host.
-func TestHelm_ProxyIndex_ChartURLIsRootRelative(t *testing.T) {
+func TestHelm_ProxyIndex_ChartURLIsRepoRelative(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/yaml")
 		fmt.Fprint(w, `apiVersion: v1
@@ -106,8 +109,10 @@ generated: "2024-01-01T00:00:00Z"
 	r := setupWithBaseURL(repo, wrongBaseURL)
 
 	body := indexYAML(t, r, "helm-rel-proxy")
-	assert.Contains(t, body, "/repository/helm-rel-proxy/widget-1.2.3.tgz",
-		"the rewritten chart URL must be root-relative")
+	assert.Contains(t, body, `"urls":["widget-1.2.3.tgz"]`,
+		"the rewritten chart URL must be repository-relative")
+	assert.NotContains(t, body, "/repository/",
+		"a root-relative URL is doubled by helm 3 for a registered repository")
 	assert.NotContains(t, body, "charts.example.com",
 		"the upstream URL must not be handed to the client")
 	assertNoAbsoluteURL(t, body)
@@ -152,7 +157,7 @@ generated: "2024-01-01T00:00:00Z"
 	normal := serve("localhost")
 	foreign := serve("myrepo.ru")
 
-	assert.Contains(t, string(normal), "urls:",
+	assert.Contains(t, string(normal), `"urls":`,
 		"the comparison must not be vacuous: the index carries links")
 	assert.Equal(t, normal, foreign,
 		"the served index must not depend on the request's Host header")

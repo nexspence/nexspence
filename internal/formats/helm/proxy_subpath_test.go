@@ -29,8 +29,8 @@ func setupProxy(t *testing.T, repoName, remoteURL string) (*gin.Engine, *testuti
 	return setupProxyWithIndexTTL(t, repoName, remoteURL, 5*time.Minute)
 }
 
-// setupProxyWithIndexTTL is setupProxy with helm.index_cache_ttl spelled out; 0
-// makes every chart lookup fetch the upstream index.
+// setupProxyWithIndexTTL is setupProxy with helm.index_cache_ttl spelled out;
+// 0 leaves the default metadata_max_age.
 func setupProxyWithIndexTTL(t *testing.T, repoName, remoteURL string, indexTTL time.Duration,
 ) (*gin.Engine, *testutil.ComponentRepo) {
 	t.Helper()
@@ -142,6 +142,17 @@ func firstChartURL(t *testing.T, r *gin.Engine, repoName string) string {
 	return ""
 }
 
+// chartRequestPath resolves an index entry against the repository URL the way
+// helm does, giving the path the client requests.
+func chartRequestPath(repoName, entry string) string {
+	base := &url.URL{Path: "/repository/" + repoName + "/"}
+	ref, err := url.Parse(entry)
+	if err != nil {
+		return entry
+	}
+	return base.ResolveReference(ref).Path
+}
+
 // TestHelm_Proxy_NestedChartURL_RoundTrip is the reported case (#139): the upstream
 // index points at charts/<name>-<version>.tgz, a path below the repository root.
 // The download path is taken from the rewritten index, not hand-built, so this
@@ -154,10 +165,10 @@ func TestHelm_Proxy_NestedChartURL_RoundTrip(t *testing.T) {
 	r, _ := setupProxy(t, "helm-nested", upstream.URL)
 
 	chartURL := firstChartURL(t, r, "helm-nested")
-	assert.Equal(t, "/repository/helm-nested/charts/ingress-nginx-4.11.2.tgz", chartURL,
+	assert.Equal(t, "charts/ingress-nginx-4.11.2.tgz", chartURL,
 		"the upstream subdirectory must survive the rewrite")
 
-	req := httptest.NewRequest(http.MethodGet, chartURL, nil)
+	req := httptest.NewRequest(http.MethodGet, chartRequestPath("helm-nested", chartURL), nil)
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
@@ -174,9 +185,9 @@ func TestHelm_Proxy_FlatChartURL_RoundTrip(t *testing.T) {
 	r, _ := setupProxy(t, "helm-flat", upstream.URL)
 
 	chartURL := firstChartURL(t, r, "helm-flat")
-	assert.Equal(t, "/repository/helm-flat/ingress-nginx-4.11.2.tgz", chartURL)
+	assert.Equal(t, "ingress-nginx-4.11.2.tgz", chartURL)
 
-	req := httptest.NewRequest(http.MethodGet, chartURL, nil)
+	req := httptest.NewRequest(http.MethodGet, chartRequestPath("helm-flat", chartURL), nil)
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
@@ -194,9 +205,9 @@ func TestHelm_Proxy_AbsoluteURLUnderRemote_RoundTrip(t *testing.T) {
 	r, _ := setupProxy(t, "helm-abs", upstream.URL)
 
 	chartURL := firstChartURL(t, r, "helm-abs")
-	assert.Equal(t, "/repository/helm-abs/charts/ingress-nginx-4.11.2.tgz", chartURL)
+	assert.Equal(t, "charts/ingress-nginx-4.11.2.tgz", chartURL)
 
-	req := httptest.NewRequest(http.MethodGet, chartURL, nil)
+	req := httptest.NewRequest(http.MethodGet, chartRequestPath("helm-abs", chartURL), nil)
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
@@ -238,19 +249,18 @@ func TestHelm_Proxy_AbsoluteURLForeignHost_RoundTrip(t *testing.T) {
 	r, comps := setupProxy(t, "helm-foreign", upstream.URL)
 
 	chartURL := firstChartURL(t, r, "helm-foreign")
-	assert.Equal(t, "/repository/helm-foreign/widget-1.0.0.tgz", chartURL)
+	assert.Equal(t, "widget-1.0.0.tgz", chartURL)
 
-	req := httptest.NewRequest(http.MethodGet, chartURL, nil)
+	req := httptest.NewRequest(http.MethodGet, chartRequestPath("helm-foreign", chartURL), nil)
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
 	assert.Equal(t, "github-chart-bytes", w.Body.String())
 
-	page, err := comps.List(t.Context(), "helm-foreign", 100, 0)
-	require.NoError(t, err)
-	require.Len(t, page.Items, 1)
-	assert.Equal(t, "widget", page.Items[0].Name)
-	assert.Equal(t, "1.0.0", page.Items[0].Version)
+	charts := chartComponents(t, comps, "helm-foreign")
+	require.Len(t, charts, 1)
+	assert.Equal(t, "widget", charts[0].Name)
+	assert.Equal(t, "1.0.0", charts[0].Version)
 }
 
 // TestHelm_Proxy_ForeignHostNonCanonicalFilename_RoundTrip: an off-host origin is
@@ -294,19 +304,18 @@ func TestHelm_Proxy_ForeignHostNonCanonicalFilename_RoundTrip(t *testing.T) {
 			r, comps := setupProxy(t, "helm-noncanon", upstream.URL)
 
 			chartURL := firstChartURL(t, r, "helm-noncanon")
-			assert.Equal(t, "/repository/helm-noncanon/widget-1.0.0.tgz", chartURL)
+			assert.Equal(t, "widget-1.0.0.tgz", chartURL)
 
-			req := httptest.NewRequest(http.MethodGet, chartURL, nil)
+			req := httptest.NewRequest(http.MethodGet, chartRequestPath("helm-noncanon", chartURL), nil)
 			w := httptest.NewRecorder()
 			r.ServeHTTP(w, req)
 			require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
 			assert.Equal(t, "github-chart-bytes", w.Body.String())
 
-			page, err := comps.List(t.Context(), "helm-noncanon", 100, 0)
-			require.NoError(t, err)
-			require.Len(t, page.Items, 1)
-			assert.Equal(t, "widget", page.Items[0].Name)
-			assert.Equal(t, "1.0.0", page.Items[0].Version)
+			charts := chartComponents(t, comps, "helm-noncanon")
+			require.Len(t, charts, 1)
+			assert.Equal(t, "widget", charts[0].Name)
+			assert.Equal(t, "1.0.0", charts[0].Version)
 		})
 	}
 }
@@ -348,19 +357,18 @@ func TestHelm_Proxy_SameHostNonCanonicalFilename_RoundTrip(t *testing.T) {
 			r, comps := setupProxy(t, "helm-samehost", upstream.URL)
 
 			chartURL := firstChartURL(t, r, "helm-samehost")
-			assert.Equal(t, "/repository/helm-samehost"+tc.tgzPath, chartURL)
+			assert.Equal(t, strings.TrimPrefix(tc.tgzPath, "/"), chartURL)
 
-			req := httptest.NewRequest(http.MethodGet, chartURL, nil)
+			req := httptest.NewRequest(http.MethodGet, chartRequestPath("helm-samehost", chartURL), nil)
 			w := httptest.NewRecorder()
 			r.ServeHTTP(w, req)
 			require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
 			assert.Equal(t, "samehost-chart-bytes", w.Body.String())
 
-			page, err := comps.List(t.Context(), "helm-samehost", 100, 0)
-			require.NoError(t, err)
-			require.Len(t, page.Items, 1)
-			assert.Equal(t, tc.chart, page.Items[0].Name)
-			assert.Equal(t, tc.version, page.Items[0].Version)
+			charts := chartComponents(t, comps, "helm-samehost")
+			require.Len(t, charts, 1)
+			assert.Equal(t, tc.chart, charts[0].Name)
+			assert.Equal(t, tc.version, charts[0].Version)
 		})
 	}
 }
@@ -427,9 +435,9 @@ func TestHelm_Proxy_SameHostHTTPEntryStaysOnHTTPSRemote(t *testing.T) {
 	r.Any("/repository/:repoName/*path", func(c *gin.Context) { h.ServeHTTP(c) })
 
 	chartURL := firstChartURL(t, r, "helm-https")
-	assert.Equal(t, "/repository/helm-https/charts/w-1.0.0.tgz", chartURL)
+	assert.Equal(t, "charts/w-1.0.0.tgz", chartURL)
 
-	req := httptest.NewRequest(http.MethodGet, chartURL, nil)
+	req := httptest.NewRequest(http.MethodGet, chartRequestPath("helm-https", chartURL), nil)
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
@@ -438,62 +446,45 @@ func TestHelm_Proxy_SameHostHTTPEntryStaysOnHTTPSRemote(t *testing.T) {
 	assert.Contains(t, tgzAuth, "Basic ", "credentials stay on the https remote_url")
 }
 
-// TestHelm_Proxy_IndexCacheTTL: the origin lookup runs on every uncached tarball
-// GET, so without a cache the first pull through a group of N proxy members costs
-// N index downloads — Bitnami's index is tens of megabytes. helm.index_cache_ttl
-// is how long a fetched index answers those lookups, and 0 turns it off.
-func TestHelm_Proxy_IndexCacheTTL(t *testing.T) {
+// The origin lookup runs on every uncached tarball GET, so without the stored
+// index the first pull through a group of N proxy members would cost N index
+// downloads — Bitnami's index is tens of megabytes. The stored index answers
+// every lookup within the repository's freshness window.
+func TestHelm_Proxy_ChartLookupsShareTheStoredIndex(t *testing.T) {
 	pulls := []string{"widget-1.0.0.tgz", "gadget-2.0.0.tgz", "cilium-1.16.0.tgz"}
+	var indexHits int
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/index.yaml":
+			indexHits++
+			w.Header().Set("Content-Type", "application/yaml")
+			_, _ = w.Write([]byte("apiVersion: v1\n" +
+				"entries:\n" +
+				"  widget:\n" +
+				"  - name: widget\n" +
+				"    version: \"1.0.0\"\n" +
+				"    urls:\n" +
+				"    - widget-1.0.0.tgz\n" +
+				"  gadget:\n" +
+				"  - name: gadget\n" +
+				"    version: \"2.0.0\"\n" +
+				"    urls:\n" +
+				"    - gadget-2.0.0.tgz\n"))
+		case "/widget-1.0.0.tgz", "/gadget-2.0.0.tgz":
+			w.Header().Set("Content-Type", "application/x-tar")
+			_, _ = w.Write([]byte("chart-bytes"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
 
-	for _, tc := range []struct {
-		name     string
-		ttl      time.Duration
-		wantHits int
-		hitsWhy  string
-		repoName string
-	}{
-		{"a live TTL reuses the fetched index", 5 * time.Minute, 1,
-			"the index must be reused across chart lookups", "helm-cache"},
-		{"zero TTL fetches per lookup", 0, len(pulls),
-			"caching off means one index fetch per chart lookup", "helm-nocache"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var indexHits int
-			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				switch r.URL.Path {
-				case "/index.yaml":
-					indexHits++
-					w.Header().Set("Content-Type", "application/yaml")
-					_, _ = w.Write([]byte("apiVersion: v1\n" +
-						"entries:\n" +
-						"  widget:\n" +
-						"  - name: widget\n" +
-						"    version: \"1.0.0\"\n" +
-						"    urls:\n" +
-						"    - widget-1.0.0.tgz\n" +
-						"  gadget:\n" +
-						"  - name: gadget\n" +
-						"    version: \"2.0.0\"\n" +
-						"    urls:\n" +
-						"    - gadget-2.0.0.tgz\n"))
-				case "/widget-1.0.0.tgz", "/gadget-2.0.0.tgz":
-					w.Header().Set("Content-Type", "application/x-tar")
-					_, _ = w.Write([]byte("chart-bytes"))
-				default:
-					http.NotFound(w, r)
-				}
-			}))
-			defer upstream.Close()
-
-			r, _ := setupProxyWithIndexTTL(t, tc.repoName, upstream.URL, tc.ttl)
-			for _, file := range pulls {
-				req := httptest.NewRequest(http.MethodGet, "/repository/"+tc.repoName+"/"+file, nil)
-				r.ServeHTTP(httptest.NewRecorder(), req)
-			}
-
-			assert.Equal(t, tc.wantHits, indexHits, tc.hitsWhy)
-		})
+	r, _ := setupProxyWithIndexTTL(t, "helm-lookups", upstream.URL, 0)
+	for _, file := range pulls {
+		req := httptest.NewRequest(http.MethodGet, "/repository/helm-lookups/"+file, nil)
+		r.ServeHTTP(httptest.NewRecorder(), req)
 	}
+	assert.Equal(t, 1, indexHits, "the index must be reused across chart lookups")
 }
 
 // prefixedUpstream serves a repository rooted at /charts-repo, i.e. a remote whose
@@ -554,19 +545,19 @@ func TestHelm_Proxy_RemoteWithPathPrefix(t *testing.T) {
 	require.NoError(t, yaml.Unmarshal(w.Body.Bytes(), &index))
 
 	inside := index.Entries["inside"][0].URLs[0]
-	assert.Equal(t, "/repository/helm-prefix/charts/inside-1.0.0.tgz", inside,
+	assert.Equal(t, "charts/inside-1.0.0.tgz", inside,
 		"the remote's own path prefix must be stripped, the rest kept")
 	outside := index.Entries["outside"][0].URLs[0]
-	assert.Equal(t, "/repository/helm-prefix/outside-1.0.0.tgz", outside,
+	assert.Equal(t, "outside-1.0.0.tgz", outside,
 		"a URL outside the proxied subtree is still fetched through this proxy")
 
-	req = httptest.NewRequest(http.MethodGet, inside, nil)
+	req = httptest.NewRequest(http.MethodGet, chartRequestPath("helm-prefix", inside), nil)
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
 	assert.Equal(t, "inside-chart-bytes", w.Body.String())
 
-	req = httptest.NewRequest(http.MethodGet, outside, nil)
+	req = httptest.NewRequest(http.MethodGet, chartRequestPath("helm-prefix", outside), nil)
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
@@ -601,11 +592,10 @@ func TestHelm_Proxy_ProvenanceFile_SharesChartCoords(t *testing.T) {
 		require.Equal(t, http.StatusOK, w.Code, "%s body: %s", p, w.Body.String())
 	}
 
-	page, err := comps.List(t.Context(), "helm-prov", 100, 0)
-	require.NoError(t, err)
-	require.Len(t, page.Items, 1, "the provenance file must not register its own component")
-	assert.Equal(t, "ingress-nginx", page.Items[0].Name)
-	assert.Equal(t, "4.11.2", page.Items[0].Version)
+	charts := chartComponents(t, comps, "helm-prov")
+	require.Len(t, charts, 1, "the provenance file must not register its own component")
+	assert.Equal(t, "ingress-nginx", charts[0].Name)
+	assert.Equal(t, "4.11.2", charts[0].Version)
 }
 
 // TestHelm_Proxy_NestedPath_NoTraversal is a standing guard on the pre-existing
@@ -647,11 +637,10 @@ func TestHelm_Proxy_NestedChart_CachedCoords(t *testing.T) {
 	r.ServeHTTP(w, req)
 	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
 
-	page, err := comps.List(req.Context(), "helm-coords", 100, 0)
-	require.NoError(t, err)
-	require.Len(t, page.Items, 1)
-	assert.Equal(t, "ingress-nginx", page.Items[0].Name)
-	assert.Equal(t, "4.11.2", page.Items[0].Version)
+	charts := chartComponents(t, comps, "helm-coords")
+	require.Len(t, charts, 1)
+	assert.Equal(t, "ingress-nginx", charts[0].Name)
+	assert.Equal(t, "4.11.2", charts[0].Version)
 }
 
 // TestHelm_Proxy_UnknownChartInIndexIsNotFound: a group member whose readable
@@ -725,4 +714,19 @@ func TestHelm_Proxy_UpstreamForbiddenStaysForbidden(t *testing.T) {
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+}
+
+// chartComponents lists the charts cached on a proxy: every component but the
+// stored upstream index.
+func chartComponents(t *testing.T, comps *testutil.ComponentRepo, repoName string) []domain.Component {
+	t.Helper()
+	page, err := comps.List(t.Context(), repoName, 100, 0)
+	require.NoError(t, err)
+	var charts []domain.Component
+	for _, c := range page.Items {
+		if c.Name != "index.yaml" {
+			charts = append(charts, c)
+		}
+	}
+	return charts
 }
