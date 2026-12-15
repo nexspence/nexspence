@@ -88,7 +88,8 @@ CREATE TABLE repositories (
     proxy_config    JSONB NOT NULL DEFAULT '{}',
     -- {"remote_url":"...", "content_max_age":1440, "metadata_max_age":1440,
     --  "negative_cache_enabled":true, "negative_cache_ttl":1440,
-    --  "blocked":false, "auto_block":true}
+    --  "blocked":false, "auto_block":true,
+    --  "legacy_source_remote":"<server-set: remote_url when copies began recording their source>"}
 
     -- Cleanup: linked policy IDs
     cleanup_policy_ids UUID[] NOT NULL DEFAULT '{}',
@@ -180,6 +181,7 @@ CREATE TABLE assets (
 
     -- Provenance
     uploader_id     UUID,               -- NULL for proxy/cached
+    source_remote   TEXT,               -- remote a proxy fetched the copy from; NULL: the repository's legacy_source_remote, else its current one
     last_modified   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     last_downloaded TIMESTAMPTZ,
     download_count  BIGINT NOT NULL DEFAULT 0,

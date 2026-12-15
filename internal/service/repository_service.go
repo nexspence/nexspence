@@ -112,6 +112,9 @@ func (s *RepositoryService) Create(ctx context.Context, r *domain.Repository) er
 
 	if r.ProxyConfig != nil {
 		delete(r.ProxyConfig, domain.ProxyPasswordSetKey)
+		// Server-managed: a new repository has no copies from before sources
+		// were recorded.
+		delete(r.ProxyConfig, domain.LegacySourceRemoteKey)
 	}
 	if r.Type == domain.TypeProxy {
 		if r.ProxyConfig == nil {
@@ -344,9 +347,15 @@ func validatePullBlockSeverity(r *domain.Repository) error {
 // clients read a redacted config (see domain.RedactedRepository), so an omitted
 // proxy_password / remote_password means "unchanged" rather than "clear it".
 // Sending an explicit empty value clears the credential. The read-only *_set
-// markers a client may echo back are always dropped.
+// markers a client may echo back are always dropped. The server-managed
+// legacy_source_remote is kept as stored, whatever the client sent.
 func mergeProxyConfig(stored, updates map[string]any) map[string]any {
-	return mergeSecretConfig(stored, updates, []string{domain.ProxyPasswordKey, domain.RemotePasswordKey})
+	merged := mergeSecretConfig(stored, updates, []string{domain.ProxyPasswordKey, domain.RemotePasswordKey})
+	delete(merged, domain.LegacySourceRemoteKey)
+	if v, ok := stored[domain.LegacySourceRemoteKey]; ok {
+		merged[domain.LegacySourceRemoteKey] = v
+	}
+	return merged
 }
 
 // mergeSecretConfig applies updates to a config map whose secrets are served

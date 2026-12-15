@@ -508,6 +508,10 @@ type Asset struct {
 	LastDownloaded   *time.Time `json:"lastDownloaded,omitempty"`
 	DownloadCount    int64      `json:"downloadCount"`
 	CreatedAt        time.Time  `json:"createdAt"`
+	// SourceRemote is the remote a proxy fetched this copy from (see
+	// ProxyRemote); empty for a copy from before it was recorded, or not from
+	// a remote. Not served: a remote_url may carry credentials.
+	SourceRemote string `json:"-"`
 }
 
 // ── User ─────────────────────────────────────────────────────
