@@ -228,10 +228,9 @@ func (s *BackupService) ImportRepo(ctx context.Context, r io.Reader, targetName,
 	defer func() { _ = arc.Close() }()
 	var archivedRepo domain.Repository
 	var components []domain.Component
-	var assets []domain.Asset
 	arc.unmarshal("repository.json", &archivedRepo)
 	arc.unmarshal("components.json", &components)
-	arc.unmarshal("assets.json", &assets)
+	assets := arc.archivedAssets()
 
 	if archivedRepo.Name == "" {
 		return nil, fmt.Errorf("invalid archive: missing or empty repository.json")
@@ -255,6 +254,7 @@ func (s *BackupService) ImportRepo(ctx context.Context, r io.Reader, targetName,
 		if err := validateRepoIdentity(&newRepo); err != nil {
 			return nil, err
 		}
+		withLegacySourceRemote(&newRepo)
 		if err := s.Repos.Create(ctx, &newRepo); err != nil {
 			return nil, fmt.Errorf("create repository: %w", err)
 		}
@@ -287,6 +287,7 @@ func (s *BackupService) ImportRepo(ctx context.Context, r io.Reader, targetName,
 		return nil, err
 	}
 
+	withArchivedSources(assets, []domain.Repository{archivedRepo}, func(string) *domain.Repository { return destRepo })
 	compIDMap := s.importRepoComponents(ctx, components, destRepo, finalName, conflictMode, stats)
 	s.importRepoAssets(ctx, assets, arc, destRepo, finalName, conflictMode, blobStoreID, compIDMap, stats)
 
@@ -408,7 +409,6 @@ func (s *BackupService) Restore(ctx context.Context, r io.Reader) (*RestoreStats
 		roles      []domain.Role
 		policies   []domain.CleanupPolicy
 		components []domain.Component
-		assets     []domain.Asset
 	)
 	arc.unmarshal("blob_stores.json", &blobStores)
 	arc.unmarshal("repositories.json", &repos)
@@ -416,7 +416,7 @@ func (s *BackupService) Restore(ctx context.Context, r io.Reader) (*RestoreStats
 	arc.unmarshal("roles.json", &roles)
 	arc.unmarshal("cleanup_policies.json", &policies)
 	arc.unmarshal("components.json", &components)
-	arc.unmarshal("assets.json", &assets)
+	assets := arc.archivedAssets()
 
 	stats := &RestoreStats{}
 
@@ -426,6 +426,17 @@ func (s *BackupService) Restore(ctx context.Context, r io.Reader) (*RestoreStats
 	s.restoreRoles(ctx, roles, stats)
 	s.restorePolicies(ctx, policies, stats)
 	compIDMap := s.restoreComponents(ctx, components, repoNameToID, stats)
+	// A repository that already existed keeps its own configuration: the
+	// copies restored into it are measured against that, not the archive's.
+	dests := map[string]*domain.Repository{}
+	withArchivedSources(assets, repos, func(name string) *domain.Repository {
+		if r, ok := dests[name]; ok {
+			return r
+		}
+		r, _ := s.Repos.Get(ctx, name)
+		dests[name] = r
+		return r
+	})
 	s.restoreAssets(ctx, assets, arc, repoNameToID, compIDMap, bsNameToID, oldBSIDToName, stats)
 
 	return stats, nil
@@ -608,6 +619,7 @@ func (s *BackupService) restoreRepos(ctx context.Context, repos []domain.Reposit
 			s.recordFailure(&stats.FailureReport, "restore", "repository", repo.Name, err)
 			continue
 		}
+		withLegacySourceRemote(repo)
 		if err := s.Repos.Create(ctx, repo); err != nil {
 			s.recordFailure(&stats.FailureReport, "restore", "repository", repo.Name, err)
 			continue

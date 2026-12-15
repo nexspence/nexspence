@@ -68,9 +68,10 @@ type apiEntry struct {
 	fetched time.Time
 }
 
-// ageCache memoizes publish times per repository, crate and version
+// ageCache memoizes publish times per repository, remote, crate and version
 // (immutable once known), and web API answers and crates found to carry no
-// dates at all per repository and crate (for the metadata TTL).
+// dates at all per repository, remote and crate (for the metadata TTL). The
+// remote is in every key: another remote_url may be another registry (#887).
 type ageCache struct {
 	mu      sync.Mutex
 	times   map[string]time.Time
@@ -126,10 +127,11 @@ type apiVersionsPage struct {
 	} `json:"meta"`
 }
 
-// apiTimes returns the publish times the upstream web API gives for a crate.
-// An upstream without an "api" base, or an unusable answer, yields none.
+// apiTimes returns the publish times the upstream web API gives for a crate,
+// cached per repository and remote (#887). An upstream without an "api" base,
+// or an unusable answer, yields none.
 func (h *Handler) apiTimes(ctx context.Context, repo *domain.Repository, name string) map[string]time.Time {
-	key := repo.Name + "\x00" + name
+	key := repo.Name + "\x00" + domain.ProxyRemote(repo) + "\x00" + name
 	h.age.mu.Lock()
 	if e, ok := h.age.api[key]; ok && time.Since(e.fetched) < repoproxy.MetadataMaxAge(repo) {
 		h.age.mu.Unlock()
@@ -240,7 +242,9 @@ func fetchIndex(ctx context.Context, repo *domain.Repository, name string) (body
 // file first (a read that does not count a download), upstream when the
 // cached copy does not date version — it may predate the version.
 func (h *Handler) crateDatesFor(ctx context.Context, repo *domain.Repository, name, version string) (crateDates, error) {
-	if asset, err := h.deps.Assets.GetByPath(ctx, repo.Name, indexPath(name)); err == nil && asset != nil {
+	// An index file fetched from a previous remote_url holds another
+	// registry's dates (#887).
+	if asset, err := h.deps.Assets.GetByPath(ctx, repo.Name, indexPath(name)); err == nil && asset != nil && !repoproxy.FromPreviousRemote(repo, asset) {
 		if body := base.ReadCachedBlob(ctx, h.deps, asset, maxIndexBytes); body != nil {
 			if d := parseIndexDates(body); !d.times[version].IsZero() {
 				return d, nil
@@ -261,7 +265,7 @@ func (h *Handler) crateDatesFor(ctx context.Context, repo *domain.Repository, na
 // bypass the index. On refusal the 403 is already written.
 func (h *Handler) versionAgeAllowed(c *gin.Context, repo *domain.Repository, name, version string, minAge time.Duration) bool {
 	ctx := c.Request.Context()
-	crateKey := repo.Name + "\x00" + strings.ToLower(name)
+	crateKey := repo.Name + "\x00" + domain.ProxyRemote(repo) + "\x00" + strings.ToLower(name)
 	key := crateKey + "\x00" + version
 	h.age.mu.Lock()
 	t, known := h.age.times[key]

@@ -65,10 +65,11 @@ func FilterSimpleHTMLByAge(body []byte, dates map[string]time.Time, cutoff time.
 }
 
 // simpleUploadTimes returns the filename→upload-time map for pkg from the
-// upstream PEP 691 JSON page, cached per (repo, pkg) for the repository's
-// metadata TTL. A nil map means no dates are available.
+// upstream PEP 691 JSON page, cached per (repo, remote, pkg) for the
+// repository's metadata TTL: a changed remote_url does not reuse the previous
+// remote's dates (#887). A nil map means no dates are available.
 func (h *Handler) simpleUploadTimes(ctx context.Context, repo *domain.Repository, pkg string) map[string]time.Time {
-	key := repo.Name + "/" + pkg
+	key := repo.Name + "\x00" + domain.ProxyRemote(repo) + "\x00" + pkg
 	ttl := repoproxy.MetadataMaxAge(repo)
 
 	h.ageMu.Lock()

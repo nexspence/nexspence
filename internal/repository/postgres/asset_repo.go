@@ -32,7 +32,7 @@ const assetSelectCols = `
 	a.size_bytes, a.content_type,
 	a.sha1, a.sha256, a.md5,
 	a.last_modified, a.last_downloaded, a.download_count, a.created_at,
-	a.uploader_id, u.username`
+	a.uploader_id, u.username, a.source_remote`
 
 const assetFromJoin = `FROM assets a
 	JOIN repositories rep ON rep.id = a.repository_id
@@ -321,8 +321,8 @@ func (r *assetRepo) Create(ctx context.Context, a *domain.Asset) error {
 	return lockDB(ctx, r.db).QueryRow(ctx, `
 		INSERT INTO assets
 		  (component_id, repository_id, path, blob_store_id, blob_key,
-		   size_bytes, content_type, sha1, sha256, md5, uploader_id)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+		   size_bytes, content_type, sha1, sha256, md5, uploader_id, source_remote)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
 		ON CONFLICT (repository_id, path) DO UPDATE SET
 		  blob_store_id = EXCLUDED.blob_store_id,
 		  blob_key     = EXCLUDED.blob_key,
@@ -332,11 +332,12 @@ func (r *assetRepo) Create(ctx context.Context, a *domain.Asset) error {
 		  sha256       = EXCLUDED.sha256,
 		  md5          = EXCLUDED.md5,
 		  uploader_id  = COALESCE(EXCLUDED.uploader_id, assets.uploader_id),
+		  source_remote = EXCLUDED.source_remote,
 		  last_modified = NOW()
 		RETURNING id, component_id, created_at, last_modified`,
 		a.ComponentID, a.RepositoryID, a.Path, a.BlobStoreID, a.BlobKey,
 		a.SizeBytes, a.ContentType, nullStr(a.SHA1), nullStr(a.SHA256), nullStr(a.MD5),
-		nullStr(a.UploaderID),
+		nullStr(a.UploaderID), nullStr(a.SourceRemote),
 	// An existing path keeps its component on conflict; component_id comes back
 	// so the caller sees where the asset actually is (#671).
 	).Scan(&a.ID, &a.ComponentID, &a.CreatedAt, &a.LastModified)
@@ -487,13 +488,14 @@ func scanAsset(row scanner) (*domain.Asset, error) {
 	var sha1, sha256, md5 sql.NullString
 	var uploaderID sql.NullString
 	var uploaderName sql.NullString
+	var sourceRemote sql.NullString
 	err := row.Scan(
 		&a.ID, &a.ComponentID, &a.RepositoryID, &a.Repository,
 		&a.Path, &a.BlobStoreID, &a.BlobKey,
 		&a.SizeBytes, &a.ContentType,
 		&sha1, &sha256, &md5,
 		&a.LastModified, &a.LastDownloaded, &a.DownloadCount, &a.CreatedAt,
-		&uploaderID, &uploaderName,
+		&uploaderID, &uploaderName, &sourceRemote,
 	)
 	if err != nil {
 		return nil, err
@@ -507,6 +509,7 @@ func scanAsset(row scanner) (*domain.Asset, error) {
 	if uploaderName.Valid {
 		a.UploaderUsername = uploaderName.String
 	}
+	a.SourceRemote = sourceRemote.String
 	return &a, nil
 }
 

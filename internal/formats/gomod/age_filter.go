@@ -105,7 +105,7 @@ func fetchSmall(ctx context.Context, repo *domain.Repository, upstreamPath strin
 // modPrefix is the escaped module path as it appears in the request ("/" +
 // module, before "/@v/"). An error is not cached: the next request asks again.
 func (h *Handler) versionTime(ctx context.Context, repo *domain.Repository, modPrefix, version string) (versionTime, error) {
-	key := repo.Name + "\x00" + modPrefix + "\x00" + version
+	key := repo.Name + "\x00" + domain.ProxyRemote(repo) + "\x00" + modPrefix + "\x00" + version
 	h.age.mu.Lock()
 	if e, ok := h.age.times[key]; ok && (e.known || time.Since(e.fetched) < repoproxy.MetadataMaxAge(repo)) {
 		h.age.mu.Unlock()
@@ -120,7 +120,9 @@ func (h *Handler) versionTime(ctx context.Context, repo *domain.Repository, modP
 	infoPath := modPrefix + "/@v/" + escaped + ".info"
 	e := versionTime{fetched: time.Now()}
 	// A cached .info is the upstream document, and it never changes.
-	if asset, err := h.deps.Assets.GetByPath(ctx, repo.Name, infoPath); err == nil && asset != nil {
+	// An .info file fetched from a previous remote_url is another proxy's
+	// answer (#887).
+	if asset, err := h.deps.Assets.GetByPath(ctx, repo.Name, infoPath); err == nil && asset != nil && !repoproxy.FromPreviousRemote(repo, asset) {
 		if body := base.ReadCachedBlob(ctx, h.deps, asset, maxInfoBytes); body != nil {
 			_, e.t, e.known = infoTime(body)
 			e.found = e.known

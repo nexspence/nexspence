@@ -258,7 +258,8 @@ func TestServeGET_StaleMetadata_RevalidatedOnce(t *testing.T) {
 	d.Assets = snapshotAssets{AssetRepo: d.Assets, mu: &sync.Mutex{}}
 	ctx := context.Background()
 	key := base.BlobKey(repo.Name, "/maven-metadata.xml")
-	seed := &domain.Asset{ID: "stale", Repository: repo.Name, RepositoryID: repo.ID, Path: "/maven-metadata.xml", BlobKey: key, SizeBytes: 4}
+	seed := &domain.Asset{ID: "stale", Repository: repo.Name, RepositoryID: repo.ID, Path: "/maven-metadata.xml", BlobKey: key, SizeBytes: 4,
+		SourceRemote: domain.ProxyRemote(repo)}
 	require.NoError(t, d.Assets.Create(ctx, seed))
 	seed.LastModified = time.Now().Add(-time.Hour)
 	require.NoError(t, d.BlobStore.Put(ctx, key, bytes.NewBufferString("meta"), 4))
