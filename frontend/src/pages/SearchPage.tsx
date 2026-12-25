@@ -94,7 +94,7 @@ const S = {
 const FORMAT_COLORS: Record<string, string> = {
   maven2: 'var(--holo-c-orange)', npm: 'var(--holo-c-red)', docker: 'var(--holo-c-blue)', oci: 'var(--holo-c-blue-oci)', pypi: 'var(--holo-c-violet-400)',
   go: 'var(--holo-c-cyan)', nuget: 'var(--holo-c-violet-500)', helm: 'var(--holo-c-sky)', raw: 'var(--holo-c-gray)', apt: 'var(--holo-c-amber)', yum: 'var(--holo-c-emerald)',
-  cran: '#276dc3', alpine: '#0d597f', huggingface: 'var(--holo-c-yellow)',
+  cran: '#276dc3', alpine: '#0d597f', huggingface: 'var(--holo-c-yellow)', pub: '#0175c2',
 }
 
 function fmtSize(b: number | undefined) {
@@ -297,7 +297,7 @@ export default function SearchPage() {
             <Select
               options={[
                 { value: '', label: 'any' },
-                ...['maven2','npm','docker','oci','pypi','go','nuget','helm','raw','apt','yum','cran','alpine','huggingface'].map(f => ({ value: f, label: f })),
+                ...['maven2','npm','docker','oci','pypi','go','nuget','helm','raw','apt','yum','cran','alpine','huggingface','pub'].map(f => ({ value: f, label: f })),
               ]}
               value={filters.format}
               onChange={v => setFilters(f => ({ ...f, format: v }))}

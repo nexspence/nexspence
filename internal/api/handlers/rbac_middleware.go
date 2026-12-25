@@ -75,11 +75,27 @@ func RBACMiddleware(rbacSvc *service.RBACService, repoRepo repository.Repository
 			return
 		}
 		if !ok {
+			if repo.Format == domain.FormatPub {
+				challengePub(c, userIDStr)
+				return
+			}
 			denyAccess(c, userIDStr, repoName)
 			return
 		}
 		c.Next()
 	}
+}
+
+// challengePub is denyAccess in the shape `dart pub` acts on: it shows the
+// Bearer challenge's message, and forgets its token on a 401 but not a 403.
+func challengePub(c *gin.Context, userIDStr string) {
+	status, message := http.StatusForbidden, "You do not have access to this repository"
+	if userIDStr == "" {
+		status, message = http.StatusUnauthorized,
+			"Authentication required: add a Nexspence API token with `dart pub token add <repository URL>`"
+	}
+	c.Header("WWW-Authenticate", fmt.Sprintf(`Bearer realm="pub", message=%q`, message))
+	c.AbortWithStatusJSON(status, gin.H{"error": gin.H{"code": http.StatusText(status), "message": message}})
 }
 
 // denyAccess returns 401 for unauthenticated requests (so Docker/clients can retry with

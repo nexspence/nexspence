@@ -88,6 +88,7 @@ func TestSiteFormatTableListsEveryFormat(t *testing.T) {
 		domain.FormatCRAN:        "CRAN",
 		domain.FormatAlpine:      "Alpine",
 		domain.FormatHuggingFace: "Hugging Face",
+		domain.FormatPub:         "Dart / Flutter",
 	}
 	for _, f := range domain.AllFormats {
 		label, ok := labels[f]
