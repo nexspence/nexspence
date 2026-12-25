@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { screen, waitFor, within } from '@testing-library/react'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from '@/test/msw/http'
 import { Routes, Route } from 'react-router-dom'
@@ -118,6 +118,40 @@ describe('Layout', () => {
     await userEvent.click(collapseBtn)
     expect(localStorage.getItem('sidebar-collapsed')).toBe('true')
     expect(screen.getByTitle('Expand sidebar')).toBeInTheDocument()
+  })
+
+  describe('on a narrow viewport', () => {
+    let notify: (e: { matches: boolean }) => void
+
+    beforeEach(() => {
+      vi.stubGlobal('matchMedia', (media: string) => ({
+        media,
+        matches: true,
+        addEventListener: (_: string, fn: typeof notify) => { notify = fn },
+        removeEventListener: () => {},
+      }))
+    })
+    afterEach(() => vi.unstubAllGlobals())
+
+    it('starts collapsed even if the wide layout was left expanded', () => {
+      localStorage.setItem('sidebar-collapsed', 'false')
+      renderLayout()
+      expect(screen.getByTitle('Expand sidebar')).toBeInTheDocument()
+    })
+
+    it('expands on request without changing the stored preference', async () => {
+      renderLayout()
+      await userEvent.click(screen.getByTitle('Expand sidebar'))
+      expect(screen.getByTitle('Collapse sidebar')).toBeInTheDocument()
+      expect(localStorage.getItem('sidebar-collapsed')).toBeNull()
+    })
+
+    it('restores the stored state when the viewport widens', () => {
+      localStorage.setItem('sidebar-collapsed', 'false')
+      renderLayout()
+      act(() => notify({ matches: false }))
+      expect(screen.getByTitle('Collapse sidebar')).toBeInTheDocument()
+    })
   })
 
   it('switches the color theme from the sidebar and remembers it', async () => {
