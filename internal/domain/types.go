@@ -626,10 +626,26 @@ type Privilege struct {
 
 // ── Cleanup Policy ───────────────────────────────────────────
 
-// CleanupScope optionally narrows a policy to a specific repository and/or path prefix.
+// CleanupScope optionally narrows a policy to specific repositories and/or a
+// path prefix. One target is stored in RepositoryName, several in
+// RepositoryNames (RepositoryName then repeats the first, for older nodes); read
+// them through Targets.
 type CleanupScope struct {
-	RepositoryName string `json:"repositoryName,omitempty"`
-	PathPrefix     string `json:"pathPrefix,omitempty"`
+	RepositoryName  string   `json:"repositoryName,omitempty"`
+	RepositoryNames []string `json:"repositoryNames,omitempty"`
+	PathPrefix      string   `json:"pathPrefix,omitempty"`
+}
+
+// Targets returns the repositories the scope names. An empty result means the
+// scope names none, never "all repositories".
+func (s CleanupScope) Targets() []string {
+	if len(s.RepositoryNames) > 0 {
+		return s.RepositoryNames
+	}
+	if s.RepositoryName != "" {
+		return []string{s.RepositoryName}
+	}
+	return nil
 }
 
 // CleanupPolicy defines criteria for automatically deleting stale assets from attached repositories.

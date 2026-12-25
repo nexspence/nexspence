@@ -363,24 +363,14 @@ func (s *CleanupService) runPolicy(ctx context.Context, p domain.CleanupPolicy, 
 	pathPrefix := strCriteria(p.Criteria, "pathPrefix")
 	nameGlob := strCriteria(p.Criteria, "nameGlob")
 
-	var repoNames []string
-	var err error
-	if p.Scope.RepositoryName != "" {
-		repoNames = []string{p.Scope.RepositoryName}
-		if p.Scope.PathPrefix != "" {
-			pathPrefix = p.Scope.PathPrefix
-		}
-	} else {
-		repoNames, err = s.repos.ListNamesByCleanupPolicyID(ctx, p.ID)
-		if err != nil {
-			return nil, fmt.Errorf("cleanup: list repos for policy: %w", err)
-		}
+	repoNames, pathPrefix, skip, err := s.targets(ctx, p, pathPrefix)
+	if err != nil {
+		return nil, err
 	}
 	if len(repoNames) == 0 {
-		reason := "policy is not attached to any repository — attach it to a repository or set a scope"
-		log.Info("cleanup: "+reason, "policy", p.Name)
+		log.Info("cleanup: "+skip, "policy", p.Name)
 		res.Skipped = true
-		res.SkippedReason = reason
+		res.SkippedReason = skip
 		return res, nil
 	}
 
@@ -503,6 +493,38 @@ func (s *CleanupService) runPolicy(ctx context.Context, p domain.CleanupPolicy, 
 	return res, nil
 }
 
+// targets resolves the repositories p applies to — the ones its scope names, or
+// else the ones it is attached to — and the path prefix to use there. When there
+// is nothing to clean, it returns no repositories and the reason.
+func (s *CleanupService) targets(ctx context.Context, p domain.CleanupPolicy, criteriaPrefix string) (names []string, pathPrefix, skip string, err error) {
+	pathPrefix, ok := narrowestPrefix(criteriaPrefix, p.Scope.PathPrefix)
+	if !ok {
+		return nil, "", fmt.Sprintf("criteria path %q and scope path %q do not overlap", criteriaPrefix, p.Scope.PathPrefix), nil
+	}
+	names = p.Scope.Targets()
+	if len(names) == 0 {
+		if names, err = s.repos.ListNamesByCleanupPolicyID(ctx, p.ID); err != nil {
+			return nil, "", "", fmt.Errorf("cleanup: list repos for policy: %w", err)
+		}
+	}
+	if len(names) == 0 {
+		skip = "policy is not attached to any repository — attach it to a repository or set a scope"
+	}
+	return names, pathPrefix, skip, nil
+}
+
+// narrowestPrefix combines two path prefixes so that both apply: the longer one
+// if it lies inside the other. It reports false when no path can match both.
+func narrowestPrefix(a, b string) (string, bool) {
+	switch {
+	case strings.HasPrefix(a, b):
+		return a, true
+	case strings.HasPrefix(b, a):
+		return b, true
+	}
+	return "", false
+}
+
 // PreviewPolicy loads stale assets for a policy (limit 200) without deleting them.
 func (s *CleanupService) PreviewPolicy(ctx context.Context, id string) (*domain.CleanupPreviewResult, error) {
 	p, err := s.policies.Get(ctx, id)
@@ -518,17 +540,13 @@ func (s *CleanupService) PreviewPolicy(ctx context.Context, id string) (*domain.
 	pathPrefix := strCriteria(p.Criteria, "pathPrefix")
 	nameGlob := strCriteria(p.Criteria, "nameGlob")
 
-	var repoNames []string
-	if p.Scope.RepositoryName != "" {
-		repoNames = []string{p.Scope.RepositoryName}
-		if p.Scope.PathPrefix != "" {
-			pathPrefix = p.Scope.PathPrefix
-		}
-	} else {
-		repoNames, err = s.repos.ListNamesByCleanupPolicyID(ctx, p.ID)
-		if err != nil {
-			return nil, fmt.Errorf("cleanup: list repos for policy: %w", err)
-		}
+	repoNames, pathPrefix, _, err := s.targets(ctx, *p, pathPrefix)
+	if err != nil {
+		return nil, err
+	}
+	// ListStale applies no repository filter to an empty list.
+	if len(repoNames) == 0 {
+		return &domain.CleanupPreviewResult{Assets: []domain.CleanupPreviewAsset{}}, nil
 	}
 
 	var reason string

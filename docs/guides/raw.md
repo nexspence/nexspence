@@ -334,9 +334,10 @@ nothing** — it is the same accounting, without the deletions.
 | `pathPrefix` | only assets under this prefix |
 | `nameGlob` | only assets whose path matches this glob |
 
-`scope.repositoryName` limits the policy to one repository. Without it, the
-policy applies to every repository it is attached to — and a policy that is
-attached to nothing applies to nothing.
+`scope.repositoryName` limits the policy to one repository, and
+`scope.repositoryNames` (a list) to several; send one or the other. Without
+either, the policy applies to every repository it is attached to — and a policy
+that is attached to nothing applies to nothing.
 
 `scope.pathPrefix` narrows the policy to one subtree:
 
