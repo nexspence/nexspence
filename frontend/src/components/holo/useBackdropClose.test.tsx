@@ -48,6 +48,13 @@ describe.each(Object.entries(dialogs))('%s backdrop', (_name, dialog) => {
     expect(onClose).not.toHaveBeenCalled()
   })
 
+  it('forgets an earlier press once a click inside the dialog is over', () => {
+    const { onClose, backdrop, field } = setup()
+    gesture(field, field, field)
+    fireEvent.click(backdrop)
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
   it('still closes on a later backdrop click', () => {
     const { onClose, backdrop, field } = setup()
     gesture(field, backdrop, backdrop)

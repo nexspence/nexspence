@@ -15,7 +15,9 @@ export function useBackdropClose(onClose: () => void) {
     onMouseUpCapture: (e: MouseEvent) => {
       if (e.target !== e.currentTarget) onBackdrop.current = false
     },
-    onClick: (e: MouseEvent) => {
+    // Capture phase: the dialog stops propagation of its own clicks, and those
+    // have to reset the flag as well.
+    onClickCapture: (e: MouseEvent) => {
       if (onBackdrop.current && e.target === e.currentTarget) onClose()
       onBackdrop.current = true
     },
