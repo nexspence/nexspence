@@ -1,5 +1,6 @@
 import React, { useRef, useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
+import { useBackdropClose } from './useBackdropClose';
 
 /**
  * Holographic Depth — React component kit for self_nexus.
@@ -139,9 +140,10 @@ export function CountUp({ to, suffix = '', dur = 1200, decimals }: { to: number;
 
 /* ---------- Modal ---------- */
 export function HoloModal({ open, onClose, children, style, titleId, ariaLabel }: { open: boolean; onClose: () => void; children: React.ReactNode; style?: React.CSSProperties; titleId?: string; ariaLabel?: string }) {
+  const backdrop = useBackdropClose(onClose);
   if (!open) return null;
   return createPortal(
-    <div className="holo-overlay" onClick={onClose}>
+    <div className="holo-overlay" {...backdrop}>
       <div
         className="holo-modal"
         style={style}
