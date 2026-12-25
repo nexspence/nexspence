@@ -740,8 +740,8 @@ export default function CleanupPage() {
           <div className="holo-section-label" style={{ marginBottom: 4 }}>ADMINISTRATION / CLEANUP</div>
           <h1 style={{ fontSize: 20, fontWeight: 700, margin: '0 0 3px', letterSpacing: '-0.01em', lineHeight: 1.2, background: 'linear-gradient(110deg, var(--holo-a), var(--holo-b) 60%)', WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent', backgroundClip: 'text' as const }}>Cleanup Policies</h1>
           <p style={{ fontSize: 12, color: 'var(--holo-text-faint)', margin: 0, maxWidth: 560 }}>
-            Automate deletion of old, unused artifacts by criteria. Attach each policy to one or more
-            repositories under Repositories → repository settings — unattached policies do not delete anything.
+            Automate deletion of old, unused artifacts by criteria. Pick target repositories in a policy, or attach it
+            under Repositories → repository settings — a policy with neither does not delete anything.
           </p>
         </div>
         <div style={{ display: 'flex', gap: 10 }}>
