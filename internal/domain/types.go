@@ -628,7 +628,8 @@ type Privilege struct {
 
 // CleanupScope optionally narrows a policy to specific repositories and/or a
 // path prefix. One target is stored in RepositoryName, several in
-// RepositoryNames; read them through Targets.
+// RepositoryNames (RepositoryName then repeats the first, for older nodes); read
+// them through Targets.
 type CleanupScope struct {
 	RepositoryName  string   `json:"repositoryName,omitempty"`
 	RepositoryNames []string `json:"repositoryNames,omitempty"`

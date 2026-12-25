@@ -103,16 +103,15 @@ func bindPolicy(c *gin.Context) (domain.CleanupPolicy, bool) {
 }
 
 // normalizeScope drops blank and duplicate repository names and stores a single
-// target in RepositoryName, the form older nodes and clients understand. A list
-// that names nothing is rejected: the policy would silently fall back to the
-// repositories it is attached to.
+// target in RepositoryName, the form older nodes and clients understand. With
+// several targets RepositoryName also holds the first, so that a node which does
+// not know the list cleans one selected repository, not the attached ones. A
+// list that names nothing is rejected: the policy would silently fall back to
+// the repositories it is attached to.
 func normalizeScope(s *domain.CleanupScope) error {
 	if len(s.RepositoryNames) == 0 {
 		s.RepositoryNames = nil
 		return nil
-	}
-	if s.RepositoryName != "" {
-		return errors.New("scope: use either repositoryName or repositoryNames, not both")
 	}
 	seen := map[string]bool{}
 	var names []string
@@ -122,12 +121,15 @@ func normalizeScope(s *domain.CleanupScope) error {
 			names = append(names, n)
 		}
 	}
-	switch len(names) {
-	case 0:
+	if len(names) == 0 {
 		return errors.New("scope: repositoryNames contains no repository name")
-	case 1:
-		s.RepositoryName, s.RepositoryNames = names[0], nil
-	default:
+	}
+	// A repositoryName from the list is what a GET returns, so it may come back.
+	if s.RepositoryName != "" && !seen[s.RepositoryName] {
+		return errors.New("scope: repositoryName is not one of repositoryNames")
+	}
+	s.RepositoryName, s.RepositoryNames = names[0], nil
+	if len(names) > 1 {
 		s.RepositoryNames = names
 	}
 	return nil

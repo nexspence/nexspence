@@ -61,3 +61,19 @@ func TestCleanupScope_PreviewWithoutTargetsScansNothing(t *testing.T) {
 	assert.Zero(t, res.TotalCount)
 	assert.NotNil(t, res.Assets)
 }
+
+// A path prefix without targets narrows the attached repositories: ignoring it
+// would delete from all of them.
+func TestCleanupScope_PathPrefixNarrowsAttachedRepositories(t *testing.T) {
+	attached := &domain.Repository{ID: "r1", Name: "attached", CleanupPolicyIDs: []string{"p"}}
+	spy := &staleSpy{AssetRepo: testutil.NewAssetRepo()}
+	svc := scopedService(domain.CleanupScope{PathPrefix: "/tmp/"}, spy, attached)
+
+	_, err := svc.RunPolicyResult(context.Background(), "p")
+	require.NoError(t, err)
+	_, err = svc.PreviewPolicy(context.Background(), "p")
+	require.NoError(t, err)
+
+	assert.Equal(t, [][]string{{"attached"}, {"attached"}}, spy.repoNames)
+	assert.Equal(t, []string{"/tmp/", "/tmp/"}, spy.prefixes)
+}

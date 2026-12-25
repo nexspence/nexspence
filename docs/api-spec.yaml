@@ -228,7 +228,7 @@ components:
           description: "Repositories the policy targets. Without one, the repositories it is attached to."
           properties:
             repositoryName:  { type: string, description: "A single target." }
-            repositoryNames: { type: array, items: { type: string }, description: "Several targets. Not together with repositoryName." }
+            repositoryNames: { type: array, items: { type: string }, description: "Several targets. repositoryName, if also given, must be one of them." }
             pathPrefix:      { type: string }
         notes:       { type: string }
         criteria:

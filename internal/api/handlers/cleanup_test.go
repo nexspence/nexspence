@@ -400,7 +400,9 @@ func TestCleanupHandler_Create_NormalizesScope(t *testing.T) {
 		want  domain.CleanupScope
 	}{
 		{"several", map[string]any{"repositoryNames": []string{"a", "", "b", "a"}},
-			domain.CleanupScope{RepositoryNames: []string{"a", "b"}}},
+			domain.CleanupScope{RepositoryName: "a", RepositoryNames: []string{"a", "b"}}},
+		{"a fetched scope can be sent back", map[string]any{"repositoryName": "a", "repositoryNames": []string{"a", "b"}},
+			domain.CleanupScope{RepositoryName: "a", RepositoryNames: []string{"a", "b"}}},
 		{"one is stored in the single form", map[string]any{"repositoryNames": []string{"a"}},
 			domain.CleanupScope{RepositoryName: "a"}},
 		{"empty list", map[string]any{"repositoryNames": []string{}}, domain.CleanupScope{}},
@@ -421,8 +423,8 @@ func TestCleanupHandler_Create_NormalizesScope(t *testing.T) {
 
 func TestCleanupHandler_Create_AmbiguousScope_400(t *testing.T) {
 	for name, scope := range map[string]map[string]any{
-		"both forms":  {"repositoryName": "a", "repositoryNames": []string{"b"}},
-		"only blanks": {"repositoryNames": []string{""}},
+		"forms that disagree": {"repositoryName": "a", "repositoryNames": []string{"b"}},
+		"only blanks":         {"repositoryNames": []string{""}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r, _, _, _ := mountCleanup(t)

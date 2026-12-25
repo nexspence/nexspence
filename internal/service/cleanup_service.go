@@ -495,12 +495,13 @@ func (s *CleanupService) runPolicy(ctx context.Context, p domain.CleanupPolicy, 
 }
 
 // targets resolves the repositories p applies to and the path prefix to use
-// there: the ones its scope names, or else the ones it is attached to.
+// there: the ones its scope names, or else the ones it is attached to. A scope
+// path prefix narrows either.
 func (s *CleanupService) targets(ctx context.Context, p domain.CleanupPolicy, pathPrefix string) ([]string, string, error) {
+	if p.Scope.PathPrefix != "" {
+		pathPrefix = p.Scope.PathPrefix
+	}
 	if names := p.Scope.Targets(); len(names) > 0 {
-		if p.Scope.PathPrefix != "" {
-			pathPrefix = p.Scope.PathPrefix
-		}
 		return names, pathPrefix, nil
 	}
 	names, err := s.repos.ListNamesByCleanupPolicyID(ctx, p.ID)
