@@ -363,18 +363,9 @@ func (s *CleanupService) runPolicy(ctx context.Context, p domain.CleanupPolicy, 
 	pathPrefix := strCriteria(p.Criteria, "pathPrefix")
 	nameGlob := strCriteria(p.Criteria, "nameGlob")
 
-	var repoNames []string
-	var err error
-	if p.Scope.RepositoryName != "" {
-		repoNames = []string{p.Scope.RepositoryName}
-		if p.Scope.PathPrefix != "" {
-			pathPrefix = p.Scope.PathPrefix
-		}
-	} else {
-		repoNames, err = s.repos.ListNamesByCleanupPolicyID(ctx, p.ID)
-		if err != nil {
-			return nil, fmt.Errorf("cleanup: list repos for policy: %w", err)
-		}
+	repoNames, pathPrefix, err := s.targets(ctx, p, pathPrefix)
+	if err != nil {
+		return nil, err
 	}
 	if len(repoNames) == 0 {
 		reason := "policy is not attached to any repository — attach it to a repository or set a scope"
@@ -503,6 +494,22 @@ func (s *CleanupService) runPolicy(ctx context.Context, p domain.CleanupPolicy, 
 	return res, nil
 }
 
+// targets resolves the repositories p applies to and the path prefix to use
+// there: the ones its scope names, or else the ones it is attached to.
+func (s *CleanupService) targets(ctx context.Context, p domain.CleanupPolicy, pathPrefix string) ([]string, string, error) {
+	if names := p.Scope.Targets(); len(names) > 0 {
+		if p.Scope.PathPrefix != "" {
+			pathPrefix = p.Scope.PathPrefix
+		}
+		return names, pathPrefix, nil
+	}
+	names, err := s.repos.ListNamesByCleanupPolicyID(ctx, p.ID)
+	if err != nil {
+		return nil, "", fmt.Errorf("cleanup: list repos for policy: %w", err)
+	}
+	return names, pathPrefix, nil
+}
+
 // PreviewPolicy loads stale assets for a policy (limit 200) without deleting them.
 func (s *CleanupService) PreviewPolicy(ctx context.Context, id string) (*domain.CleanupPreviewResult, error) {
 	p, err := s.policies.Get(ctx, id)
@@ -518,17 +525,13 @@ func (s *CleanupService) PreviewPolicy(ctx context.Context, id string) (*domain.
 	pathPrefix := strCriteria(p.Criteria, "pathPrefix")
 	nameGlob := strCriteria(p.Criteria, "nameGlob")
 
-	var repoNames []string
-	if p.Scope.RepositoryName != "" {
-		repoNames = []string{p.Scope.RepositoryName}
-		if p.Scope.PathPrefix != "" {
-			pathPrefix = p.Scope.PathPrefix
-		}
-	} else {
-		repoNames, err = s.repos.ListNamesByCleanupPolicyID(ctx, p.ID)
-		if err != nil {
-			return nil, fmt.Errorf("cleanup: list repos for policy: %w", err)
-		}
+	repoNames, pathPrefix, err := s.targets(ctx, *p, pathPrefix)
+	if err != nil {
+		return nil, err
+	}
+	// ListStale applies no repository filter to an empty list.
+	if len(repoNames) == 0 {
+		return &domain.CleanupPreviewResult{Assets: []domain.CleanupPreviewAsset{}}, nil
 	}
 
 	var reason string

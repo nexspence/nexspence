@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -88,6 +89,10 @@ func bindPolicy(c *gin.Context) (domain.CleanupPolicy, bool) {
 			return p, false
 		}
 	}
+	if err := normalizeScope(&p.Scope); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return p, false
+	}
 	if p.Format == "" {
 		p.Format = "*"
 	}
@@ -95,6 +100,37 @@ func bindPolicy(c *gin.Context) (domain.CleanupPolicy, bool) {
 		p.Criteria = map[string]any{}
 	}
 	return p, true
+}
+
+// normalizeScope drops blank and duplicate repository names and stores a single
+// target in RepositoryName, the form older nodes and clients understand. A list
+// that names nothing is rejected: the policy would silently fall back to the
+// repositories it is attached to.
+func normalizeScope(s *domain.CleanupScope) error {
+	if len(s.RepositoryNames) == 0 {
+		s.RepositoryNames = nil
+		return nil
+	}
+	if s.RepositoryName != "" {
+		return errors.New("scope: use either repositoryName or repositoryNames, not both")
+	}
+	seen := map[string]bool{}
+	var names []string
+	for _, n := range s.RepositoryNames {
+		if n != "" && !seen[n] {
+			seen[n] = true
+			names = append(names, n)
+		}
+	}
+	switch len(names) {
+	case 0:
+		return errors.New("scope: repositoryNames contains no repository name")
+	case 1:
+		s.RepositoryName, s.RepositoryNames = names[0], nil
+	default:
+		s.RepositoryNames = names
+	}
+	return nil
 }
 
 // Create POST /service/rest/v1/cleanup-policies
