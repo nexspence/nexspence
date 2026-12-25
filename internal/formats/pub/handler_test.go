@@ -182,6 +182,7 @@ func TestUploadRejectsBadArchives(t *testing.T) {
 		"bad yaml":     spec("name: [\n"),
 		"path in name": spec("name: ../a\nversion: 1.0.0\n"),
 		"bad version":  spec("name: a\nversion: 1.0/..\n"),
+		"yaml alias":   spec("name: a\nversion: 1.0.0\nx: &x big\ny: [*x, *x]\n"),
 		"non-JSON key": spec("name: a\nversion: 1.0.0\nx:\n  ? [1]\n  : 2\n"),
 	}
 	for name, body := range cases {
@@ -249,6 +250,10 @@ func TestGroupMergesListings(t *testing.T) {
 	assert.False(t, ok)
 
 	first := []byte(`{"name":"greet","versions":[{"version":"1.0.0","archive_url":"first"}]}`)
+	advised := []byte(`{"name":"greet","advisoriesUpdated":"2026-01-01","versions":[{"version":"1.0.0"}]}`)
+	withFields, _, err := h.MergeGroupIndex("g", source, []formats.GroupIndexPart{{Body: first}, {Body: advised}})
+	require.NoError(t, err)
+	assert.Contains(t, string(withFields), `"advisoriesUpdated":"2026-01-01"`)
 	second := []byte(`{"name":"greet","versions":[{"version":"1.0.0","archive_url":"second"},{"version":"0.9.0"}]}`)
 	body, ct, err := h.MergeGroupIndex("g", source, []formats.GroupIndexPart{{Body: first}, {Body: second}})
 	require.NoError(t, err)

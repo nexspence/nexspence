@@ -20,6 +20,9 @@ func (h *Handler) GroupIndexSourcePath(p string) (string, bool) {
 // list a version wins, as it does for the download. Members already name the
 // group in their archive URLs.
 func (h *Handler) MergeGroupIndex(_, _ string, members []formats.GroupIndexPart) ([]byte, string, error) {
+	// Package fields such as advisoriesUpdated or isDiscontinued come from the
+	// first member that has them.
+	doc := map[string]any{}
 	merged := listing{}
 	seen := map[string]bool{}
 	for _, part := range members {
@@ -27,8 +30,13 @@ func (h *Handler) MergeGroupIndex(_, _ string, members []formats.GroupIndexPart)
 		if err := json.Unmarshal(part.Body, &l); err != nil {
 			continue
 		}
-		if merged.Name == "" {
-			merged.Name = l.Name
+		var fields map[string]any
+		if json.Unmarshal(part.Body, &fields) == nil {
+			for k, v := range fields {
+				if _, ok := doc[k]; !ok {
+					doc[k] = v
+				}
+			}
 		}
 		for _, v := range l.Versions {
 			version, ok := v["version"].(string)
@@ -43,8 +51,8 @@ func (h *Handler) MergeGroupIndex(_, _ string, members []formats.GroupIndexPart)
 		return nil, "", fmt.Errorf("pub: no member listed a version")
 	}
 	sortVersions(merged.Versions)
-	merged.Latest = latest(merged.Versions)
-	body, err := json.Marshal(merged)
+	doc["versions"], doc["latest"] = merged.Versions, latest(merged.Versions)
+	body, err := json.Marshal(doc)
 	return body, contentType, err
 }
 

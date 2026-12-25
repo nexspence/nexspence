@@ -964,7 +964,7 @@ function GuideSecurityScanning() {
       <div className={styles.sectionHeader}>
         <h1 className={styles.sectionTitle}>Security Scanning</h1>
         <p className={styles.sectionDesc}>
-          Nexspence scans artifacts for known CVE vulnerabilities using the OSV (Open Source Vulnerabilities) database at api.osv.dev. Supported formats: Maven, npm, PyPI, Cargo.
+          Nexspence scans artifacts for known CVE vulnerabilities using the OSV (Open Source Vulnerabilities) database at api.osv.dev. Supported formats: Maven, npm, PyPI, Cargo, pub.
         </p>
       </div>
       <Step num={1} title="Open the Vulnerability Dashboard"
