@@ -763,6 +763,41 @@ conan upload "mylib/1.0" -r=nexspence --confirm` },
       },
     ],
   },
+  {
+    id: 'pub',
+    name: 'Dart / Flutter',
+    icon: '🎯',
+    iconUrl: 'https://cdn.simpleicons.org/dart/0175C2',
+    description: 'Pub repository (Hosted Pub Repository Specification v2) for dart pub and flutter pub. Hosted repositories accept dart pub publish, a proxy mirrors pub.dev, and a group serves both under one URL.',
+    sections: (base) => [
+      {
+        title: 'Repository URL',
+        codes: [{ lang: 'text', content: `${base}/repository/pub-hosted` }],
+      },
+      {
+        title: 'Sign in',
+        text: 'Create an API token in your profile and paste it when asked. dart pub sends tokens over HTTPS only (and to localhost).',
+        codes: [{ lang: 'bash', content: `dart pub token add ${base}/repository/pub-hosted` }],
+      },
+      {
+        title: 'Publish a Package',
+        text: 'Point the package at a hosted repository in pubspec.yaml, then run dart pub publish. Publishing goes to the hosted repository itself, not to a group.',
+        codes: [
+          { label: 'pubspec.yaml:', lang: 'yaml', content: `publish_to: ${base}/repository/pub-hosted` },
+          { label: 'Publish:', lang: 'bash', content: `dart pub publish` },
+        ],
+      },
+      {
+        title: 'Depend on a Package',
+        codes: [{ lang: 'yaml', content: `dependencies:\n  mypackage:\n    hosted: ${base}/repository/pub-hosted\n    version: ^1.0.0` }],
+      },
+      {
+        title: 'Mirror pub.dev',
+        text: 'Create a proxy repository with the remote URL https://pub.dev and use it, or a group containing it, for every dependency:',
+        codes: [{ lang: 'bash', content: `export PUB_HOSTED_URL=${base}/repository/pub-proxy\ndart pub get` }],
+      },
+    ],
+  },
 ]
 
 function GuideRepositories() {
@@ -929,7 +964,7 @@ function GuideSecurityScanning() {
       <div className={styles.sectionHeader}>
         <h1 className={styles.sectionTitle}>Security Scanning</h1>
         <p className={styles.sectionDesc}>
-          Nexspence scans artifacts for known CVE vulnerabilities using the OSV (Open Source Vulnerabilities) database at api.osv.dev. Supported formats: Maven, npm, PyPI, Cargo.
+          Nexspence scans artifacts for known CVE vulnerabilities using the OSV (Open Source Vulnerabilities) database at api.osv.dev. Supported formats: Maven, npm, PyPI, Cargo, pub.
         </p>
       </div>
       <Step num={1} title="Open the Vulnerability Dashboard"

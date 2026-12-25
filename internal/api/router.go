@@ -41,6 +41,7 @@ import (
 	"github.com/nexspence-oss/nexspence/internal/formats/npm"
 	"github.com/nexspence-oss/nexspence/internal/formats/nuget"
 	"github.com/nexspence-oss/nexspence/internal/formats/oci"
+	"github.com/nexspence-oss/nexspence/internal/formats/pub"
 	"github.com/nexspence-oss/nexspence/internal/formats/pypi"
 	"github.com/nexspence-oss/nexspence/internal/formats/raw"
 	"github.com/nexspence-oss/nexspence/internal/formats/rubygems"
@@ -382,6 +383,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, log 
 		"docker":      oci.New(formatDeps),
 		"alpine":      alpine.New(formatDeps),
 		"huggingface": huggingface.New(formatDeps),
+		"pub":         pub.New(formatDeps),
 	}
 	// The OCI Distribution protocol is served under two labels — same handler,
 	// different presentation (proxy defaults, UI, command hints).

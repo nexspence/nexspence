@@ -424,7 +424,7 @@ func (s *ScanService) Scan(ctx context.Context, componentID, imageRef string) (*
 		// so refusing it on its format label would be wrong. A non-image artifact
 		// (a chart, a signature) surfaces as a Trivy error instead of being
 		// refused up front, which is the more honest answer.
-	case format == "maven" || format == "maven2" || format == "npm" || format == "pypi" || format == "cargo":
+	case format == "maven" || format == "maven2" || format == "npm" || format == "pypi" || format == "cargo" || format == "pub":
 		return s.scanOSV(ctx, comp)
 	default:
 		return nil, fmt.Errorf("vulnerability scanning is not supported for format %q", comp.Format)

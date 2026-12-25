@@ -561,6 +561,18 @@ const BUILDERS: Record<string, (c: Ctx) => SetupClient[]> = {
     return [tab('hf', 'hf CLI', cli), tab('python', 'Python', python)]
   },
 
+  pub: (c) => {
+    const url = c.url.replace(/\/$/, '')
+    const token: SetupSection = { title: 'Sign in', text: 'Paste a Nexspence API token when asked. dart pub sends tokens over HTTPS only (and to localhost).', codes: [code('bash', `dart pub token add ${url}`)] }
+    const sections: SetupSection[] = [
+      token,
+      { title: 'Depend on a package — pubspec.yaml', codes: [code('yaml', `dependencies:\n  mypackage:\n    hosted: ${url}\n    version: ^1.0.0`)] },
+      { title: 'Use for every dependency', codes: [code('bash', `export PUB_HOSTED_URL=${url}\ndart pub get`)] },
+    ]
+    if (c.hosted) sections.push({ title: 'Publish a package', text: 'Set publish_to in pubspec.yaml, then publish.', codes: [code('yaml', `publish_to: ${url}`), code('bash', 'dart pub publish')] })
+    return [tab('dart', 'dart / flutter', sections)]
+  },
+
   raw: rawClients,
 }
 
