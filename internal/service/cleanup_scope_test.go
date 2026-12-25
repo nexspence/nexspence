@@ -77,3 +77,36 @@ func TestCleanupScope_PathPrefixNarrowsAttachedRepositories(t *testing.T) {
 	assert.Equal(t, [][]string{{"attached"}, {"attached"}}, spy.repoNames)
 	assert.Equal(t, []string{"/tmp/", "/tmp/"}, spy.prefixes)
 }
+
+// Criteria and scope can each carry a path prefix; neither may widen the other.
+func TestCleanupScope_BothPathPrefixesApply(t *testing.T) {
+	cases := []struct {
+		name, criteria, scope string
+		want                  []string
+	}{
+		{"narrower criteria", "/releases/old/", "/releases/", []string{"/releases/old/"}},
+		{"narrower scope", "/releases/", "/releases/old/", []string{"/releases/old/"}},
+		{"disjoint", "/releases/", "/tmp/", nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			policies := testutil.NewCleanupPolicyRepo(&domain.CleanupPolicy{
+				ID: "p", Name: "p", Enabled: true, Format: "*",
+				Criteria: map[string]any{"pathPrefix": tc.criteria},
+				Scope:    domain.CleanupScope{RepositoryName: "one", PathPrefix: tc.scope},
+			})
+			spy := &staleSpy{AssetRepo: testutil.NewAssetRepo()}
+			svc := service.NewCleanupService(policies, testutil.NewRepoRepo(), spy,
+				testutil.NewBlobStoreRepo(), testutil.NewBlobStore(), nopLog())
+
+			res, err := svc.RunPolicyResult(context.Background(), "p")
+			require.NoError(t, err)
+
+			assert.Equal(t, tc.want, spy.prefixes)
+			assert.Equal(t, tc.want == nil, res.Skipped)
+			if res.Skipped {
+				assert.Contains(t, res.SkippedReason, "do not overlap")
+			}
+		})
+	}
+}

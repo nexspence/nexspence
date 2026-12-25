@@ -229,7 +229,7 @@ components:
           properties:
             repositoryName:  { type: string, description: "A single target." }
             repositoryNames: { type: array, items: { type: string }, description: "Several targets. repositoryName, if also given, must be one of them." }
-            pathPrefix:      { type: string }
+            pathPrefix:      { type: string, description: "Narrows the target or attached repositories, together with any criteria pathPrefix." }
         notes:       { type: string }
         criteria:
           type: object
