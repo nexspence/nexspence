@@ -159,3 +159,18 @@ func TestGuard_UnwritableStoreStillThrottles(t *testing.T) {
 
 	assert.Positive(t, g.RetryAfter(ctx, "alice"))
 }
+
+// The count must keep rising when Redis still holds an older one that it no
+// longer lets us overwrite.
+func TestGuard_UnwritableStoreKeepsCounting(t *testing.T) {
+	kv := newFakeKV()
+	ctx := context.Background()
+	g := New(NewRedisStore(kv), Policy{Threshold: 2, BaseDelay: time.Minute, MaxDelay: time.Hour})
+
+	g.RecordFailure(ctx, "alice")
+	kv.setErr = errors.New("OOM command not allowed")
+	g.RecordFailure(ctx, "alice")
+	g.RecordFailure(ctx, "alice")
+
+	assert.Positive(t, g.RetryAfter(ctx, "alice"))
+}

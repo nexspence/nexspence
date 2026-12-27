@@ -1,9 +1,7 @@
 package handlers
 
 import (
-	"context"
 	"net/http"
-	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -199,11 +197,7 @@ func (h *UserHandler) ChangePassword(c *gin.Context) {
 
 	// The failures counted so far were against the old password. Without this a
 	// reset leaves the account refused, and the new password looks wrong too.
-	// The password is stored by now, so a client that hangs up must not keep
-	// the block in place.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)
-	defer cancel()
-	h.guard.RecordSuccess(ctx, username)
+	h.guard.RecordSuccess(c.Request.Context(), username)
 
 	c.Status(http.StatusNoContent)
 }

@@ -18,6 +18,15 @@ import (
 // mistyped a password this morning is not penalized tonight.
 const entryTTL = 30 * time.Minute
 
+// storeTimeout bounds the writes, which outlive the request that caused them.
+const storeTimeout = 5 * time.Second
+
+// detach keeps a client that hangs up from stopping its own failure being
+// counted, or a clear being made.
+func detach(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
+}
+
 // Policy describes how quickly failures escalate.
 type Policy struct {
 	// Threshold is how many failures are tolerated before delays begin, so a
@@ -99,20 +108,26 @@ func (g *Guard) RecordFailure(ctx context.Context, username string) {
 	}
 	key := normalize(username)
 	now := g.now()
+	ctx, cancel := detach(ctx)
+	defer cancel()
 
 	failures, _ := g.load(ctx, key)
 	failures++
 	blockedUntil := now.Add(g.penalty(failures))
 
-	unshared := false
-	if g.store != nil {
-		unshared = g.store.Save(ctx, key, failures, blockedUntil, entryTTL) != nil
-	}
-
+	// Counted here before the store is asked, so that attempts arriving while a
+	// slow store is being written to already see it.
+	entry := &state{failures: failures, blockedUntil: blockedUntil, lastSeen: now, unshared: g.store != nil}
 	g.mu.Lock()
 	g.sweep(now)
-	g.entries[key] = &state{failures: failures, blockedUntil: blockedUntil, lastSeen: now, unshared: unshared}
+	g.entries[key] = entry
 	g.mu.Unlock()
+
+	if g.store != nil && g.store.Save(ctx, key, failures, blockedUntil, entryTTL) == nil {
+		g.mu.Lock()
+		entry.unshared = false
+		g.mu.Unlock()
+	}
 }
 
 // RecordSuccess clears the account's history — the credentials were right, so
@@ -128,6 +143,8 @@ func (g *Guard) RecordSuccess(ctx context.Context, username string) {
 	g.mu.Unlock()
 
 	if g.store != nil {
+		ctx, cancel := detach(ctx)
+		defer cancel()
 		g.store.Delete(ctx, key)
 	}
 }
@@ -152,24 +169,32 @@ func (g *Guard) penalty(failures int) time.Duration {
 }
 
 // load reads the shared store first so that HA nodes agree. The in-process map
-// answers when there is no store, when the store cannot be read, and for a count
-// the store never received. Otherwise a key the store does not hold has been
-// cleared, possibly on another node, and a local copy of it is stale.
+// answers when there is no store or it cannot be read. A count the store never
+// received is added on top of what the store says. Otherwise a key the store
+// does not hold has been cleared, possibly on another node, and a local copy of
+// it is stale.
 func (g *Guard) load(ctx context.Context, key string) (int, time.Time) {
-	answered := false
+	var (
+		failures     int
+		blockedUntil time.Time
+		answered     bool
+	)
 	if g.store != nil {
-		failures, blockedUntil, ok := g.store.Load(ctx, key)
-		if ok && failures > 0 {
-			return failures, blockedUntil
-		}
-		answered = ok
+		failures, blockedUntil, answered = g.store.Load(ctx, key)
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if e, ok := g.entries[key]; ok && (!answered || e.unshared) {
+	e, ok := g.entries[key]
+	switch {
+	case !ok || answered && !e.unshared:
+		return failures, blockedUntil
+	case !answered:
 		return e.failures, e.blockedUntil
 	}
-	return 0, time.Time{}
+	if e.blockedUntil.After(blockedUntil) {
+		blockedUntil = e.blockedUntil
+	}
+	return max(failures, e.failures), blockedUntil
 }
 
 // sweep drops entries nobody has touched for entryTTL. Callers hold g.mu.
