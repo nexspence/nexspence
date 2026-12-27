@@ -2,10 +2,13 @@ package loginguard
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/redis/go-redis/v9"
 )
 
 // kv is the slice of redisclient.Client this store needs.
@@ -29,6 +32,9 @@ func redisKey(account string) string { return "nexspence:loginfail:" + account }
 
 func (s *redisStore) Load(ctx context.Context, key string) (int, time.Time, bool) {
 	raw, err := s.c.Get(ctx, redisKey(key))
+	if errors.Is(err, redis.Nil) {
+		return 0, time.Time{}, true
+	}
 	if err != nil || raw == "" {
 		return 0, time.Time{}, false
 	}
@@ -39,8 +45,8 @@ func (s *redisStore) Load(ctx context.Context, key string) (int, time.Time, bool
 	return failures, blockedUntil, true
 }
 
-func (s *redisStore) Save(ctx context.Context, key string, failures int, blockedUntil time.Time, ttl time.Duration) {
-	_ = s.c.Set(ctx, redisKey(key), formatEntry(failures, blockedUntil), ttl)
+func (s *redisStore) Save(ctx context.Context, key string, failures int, blockedUntil time.Time, ttl time.Duration) error {
+	return s.c.Set(ctx, redisKey(key), formatEntry(failures, blockedUntil), ttl)
 }
 
 func (s *redisStore) Delete(ctx context.Context, key string) {

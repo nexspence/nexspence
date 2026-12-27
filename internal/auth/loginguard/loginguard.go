@@ -39,13 +39,16 @@ type state struct {
 	failures     int
 	blockedUntil time.Time
 	lastSeen     time.Time
+	// unshared marks a count the store did not accept: only this node has it.
+	unshared bool
 }
 
-// Store persists failure state across nodes. Implementations must tolerate a
-// missing key by returning ok=false.
+// Store persists failure state across nodes. Load returns ok=false only when the
+// store could not answer; a key it does not hold is ok with zero failures, so
+// that a count cleared on one node is cleared for all of them.
 type Store interface {
 	Load(ctx context.Context, key string) (failures int, blockedUntil time.Time, ok bool)
-	Save(ctx context.Context, key string, failures int, blockedUntil time.Time, ttl time.Duration)
+	Save(ctx context.Context, key string, failures int, blockedUntil time.Time, ttl time.Duration) error
 	Delete(ctx context.Context, key string)
 }
 
@@ -101,14 +104,15 @@ func (g *Guard) RecordFailure(ctx context.Context, username string) {
 	failures++
 	blockedUntil := now.Add(g.penalty(failures))
 
+	unshared := false
+	if g.store != nil {
+		unshared = g.store.Save(ctx, key, failures, blockedUntil, entryTTL) != nil
+	}
+
 	g.mu.Lock()
 	g.sweep(now)
-	g.entries[key] = &state{failures: failures, blockedUntil: blockedUntil, lastSeen: now}
+	g.entries[key] = &state{failures: failures, blockedUntil: blockedUntil, lastSeen: now, unshared: unshared}
 	g.mu.Unlock()
-
-	if g.store != nil {
-		g.store.Save(ctx, key, failures, blockedUntil, entryTTL)
-	}
 }
 
 // RecordSuccess clears the account's history — the credentials were right, so
@@ -147,17 +151,22 @@ func (g *Guard) penalty(failures int) time.Duration {
 	return d
 }
 
-// load reads the shared store first so that HA nodes agree, falling back to the
-// in-process map when there is no store or the key is absent from it.
+// load reads the shared store first so that HA nodes agree. The in-process map
+// answers when there is no store, when the store cannot be read, and for a count
+// the store never received. Otherwise a key the store does not hold has been
+// cleared, possibly on another node, and a local copy of it is stale.
 func (g *Guard) load(ctx context.Context, key string) (int, time.Time) {
+	answered := false
 	if g.store != nil {
-		if failures, blockedUntil, ok := g.store.Load(ctx, key); ok {
+		failures, blockedUntil, ok := g.store.Load(ctx, key)
+		if ok && failures > 0 {
 			return failures, blockedUntil
 		}
+		answered = ok
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if e, ok := g.entries[key]; ok {
+	if e, ok := g.entries[key]; ok && (!answered || e.unshared) {
 		return e.failures, e.blockedUntil
 	}
 	return 0, time.Time{}

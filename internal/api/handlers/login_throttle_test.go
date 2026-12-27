@@ -16,6 +16,7 @@ import (
 
 	"github.com/nexspence-oss/nexspence/internal/api/handlers"
 	"github.com/nexspence-oss/nexspence/internal/auth/loginguard"
+	"github.com/nexspence-oss/nexspence/internal/domain"
 	"github.com/nexspence-oss/nexspence/internal/service"
 )
 
@@ -225,4 +226,77 @@ func TestOptionalAuth_GoodCredentials_ClearTheCount(t *testing.T) {
 	r.ServeHTTP(httptest.NewRecorder(), basicReq("dave", "pw"))
 
 	assert.Zero(t, guard.RetryAfter(context.Background(), "dave"))
+}
+
+// localUser is an account whose password Nexspence itself keeps.
+func localUser(username, password string) *domain.User {
+	u := activeUser(username, password)
+	u.Source = domain.UserSourceLocal
+	return u
+}
+
+// An administrator resets the password of a user who has locked themselves out.
+// The new password has to work at once: the failures were against the old one.
+func TestLogin_PasswordResetLiftsThrottle(t *testing.T) {
+	for name, route := range map[string]struct{ path, url, body string }{
+		"admin reset": {
+			path: "/service/rest/v1/security/users/:userId/change-password",
+			url:  "/service/rest/v1/security/users/eve/change-password",
+			body: `{"newPassword":"a-new-password"}`,
+		},
+		"own change": {
+			path: "/api/v1/me/change-password",
+			url:  "/api/v1/me/change-password",
+			body: `{"oldPassword":"mypass","newPassword":"a-new-password"}`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc := newUserSvc(localUser("eve", "mypass"))
+			guard := testGuard()
+			r := buildLoginRouter(svc, guard)
+			userH := handlers.NewUserHandler(svc).WithLoginGuard(guard)
+			r.PUT(route.path, func(c *gin.Context) {
+				c.Set("username", "eve")
+				c.Set("roles", []string{"nx-admin"})
+				userH.ChangePassword(c)
+			})
+
+			for range 3 {
+				postLogin(r, "eve", "wrong")
+			}
+			require.Equal(t, http.StatusTooManyRequests, postLogin(r, "eve", "mypass").Code)
+
+			req := httptest.NewRequest(http.MethodPut, route.url, stringReader(route.body))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			require.Equal(t, http.StatusNoContent, w.Code, w.Body.String())
+
+			assert.Equal(t, http.StatusOK, postLogin(r, "eve", "a-new-password").Code)
+		})
+	}
+}
+
+// A refused change must not be a way to clear the count.
+func TestLogin_RefusedPasswordChangeKeepsThrottle(t *testing.T) {
+	svc := newUserSvc(localUser("eve", "mypass"))
+	guard := testGuard()
+	r := buildLoginRouter(svc, guard)
+	userH := handlers.NewUserHandler(svc).WithLoginGuard(guard)
+	r.PUT("/api/v1/me/change-password", func(c *gin.Context) {
+		c.Set("username", "eve")
+		userH.ChangePassword(c)
+	})
+	for range 3 {
+		postLogin(r, "eve", "wrong")
+	}
+
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/me/change-password",
+		stringReader(`{"oldPassword":"wrong","newPassword":"a-new-password"}`))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+
+	assert.Equal(t, http.StatusTooManyRequests, postLogin(r, "eve", "mypass").Code)
 }

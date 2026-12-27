@@ -340,6 +340,7 @@ paths:
         refused with 403. A successful change bumps the JWT cutoff, so every
         existing browser session (including the caller's) stops working;
         `nxs_*` API tokens are separate credentials and keep working.
+        Success also lifts the account's failed-login throttle.
       operationId: changeMyPassword
       requestBody:
         required: true
@@ -827,6 +828,7 @@ paths:
         are refused with 403. The reset bumps the target's JWT cutoff, ending
         their existing browser sessions. Users changing their own password use
         `/api/v1/me/change-password`, which always verifies the current one.
+        Success also lifts the account's failed-login throttle.
       operationId: changePassword
       parameters:
         - { name: userId, in: path, required: true, schema: { type: string } }

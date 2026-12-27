@@ -8,6 +8,17 @@ import { ThemeToggle } from '@/components/ThemeToggle'
 import styles from './LoginPage.module.css'
 import logo from '@/assets/logo.png'
 
+// A throttled account is refused even with the right password, so saying
+// "invalid password" there sends people off to reset one that works.
+function loginErrorMessage(e: unknown): string {
+  const response = (e as { response?: { status?: number; headers?: Record<string, string> } }).response
+  if (response?.status !== 429) return 'Invalid username or password'
+  const seconds = Number(response.headers?.['retry-after'])
+  if (!(seconds > 0)) return 'Too many sign-in attempts. Try again later.'
+  const [amount, unit] = seconds < 60 ? [seconds, 'second'] : [Math.ceil(seconds / 60), 'minute']
+  return `Too many sign-in attempts. Try again in ${amount} ${unit}${amount === 1 ? '' : 's'}.`
+}
+
 export default function LoginPage() {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
@@ -36,8 +47,8 @@ export default function LoginPage() {
     try {
       await login(username, password)
       navigate('/repositories', { replace: true })
-    } catch {
-      setError('Invalid username or password')
+    } catch (e) {
+      setError(loginErrorMessage(e))
     } finally {
       setLoading(false)
     }
