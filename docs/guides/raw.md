@@ -129,6 +129,27 @@ must not run on the site's origin. Every path under `/repository/` also
 carries a `Content-Security-Policy: sandbox` header, so a document that is
 served inline cannot reach the session token in the UI's `localStorage`.
 
+To show HTML and SVG in the browser instead, set the repository's content
+disposition to `inline` (in the UI: **Content disposition → Show in
+browser**):
+
+```bash
+curl -u admin:admin123 -X PUT \
+  http://localhost:8081/service/rest/v1/repositories/raw/hosted/raw-artifacts \
+  -H "Content-Type: application/json" \
+  -d '{ "formatConfig": { "content_disposition": "inline" } }'
+```
+
+`formatConfig` is replaced as a whole, so send any other keys you have set.
+The sandbox still applies: the page is styled and shown, but its scripts do
+not run. The setting exists on hosted and proxy repositories; a group serves
+each file with the setting of the member that holds it.
+
+In inline mode the sandbox header is the only protection, so a reverse proxy in
+front of Nexspence must not replace or remove `Content-Security-Policy` on
+`/repository/`. After changing the setting, reload the page without the cache;
+a browser may still hold the response with the old headers.
+
 To remove a file:
 
 ```bash

@@ -798,6 +798,49 @@ function WritePolicyFields({ format, policy, allowLatest, onPolicyChange, onAllo
   )
 }
 
+/** Raw hosted/proxy: how HTML and SVG are served (formatConfig.content_disposition). */
+type ContentDisposition = 'attachment' | 'inline'
+
+const CONTENT_DISPOSITION_OPTIONS: { value: ContentDisposition; label: string }[] = [
+  { value: 'attachment', label: 'Download' },
+  { value: 'inline', label: 'Show in browser' },
+]
+
+const CONTENT_DISPOSITION_HINTS: Record<ContentDisposition, string> = {
+  attachment: 'HTML and SVG files are downloaded instead of opened.',
+  inline: 'HTML and SVG files open in the browser. They are sandboxed, so their scripts do not run.',
+}
+
+const hasContentDisposition = (format: string, repoType: string) => format === 'raw' && repoType !== 'group'
+
+function readContentDisposition(cfg: Record<string, unknown> | null | undefined): ContentDisposition {
+  return cfg?.['content_disposition'] === 'inline' ? 'inline' : 'attachment'
+}
+
+function withContentDisposition(cfg: Record<string, unknown>, value: ContentDisposition) {
+  const out: Record<string, unknown> = { ...cfg }
+  if (value === 'inline') out.content_disposition = value
+  else delete out.content_disposition
+  return out
+}
+
+function ContentDispositionField({ value, onChange }: {
+  value: ContentDisposition
+  onChange: (v: ContentDisposition) => void
+}) {
+  return (
+    <div className={styles.formRow}>
+      <label style={LABEL_STYLE}>Content disposition</label>
+      <Select
+        options={CONTENT_DISPOSITION_OPTIONS}
+        value={value}
+        onChange={v => onChange(v as ContentDisposition)}
+      />
+      <span className={styles.hint}>{CONTENT_DISPOSITION_HINTS[value]}</span>
+    </div>
+  )
+}
+
 /** Docker/oci pull gate (formatConfig.pull_block_severity, #641). '' = off. */
 type PullBlockSeverity = '' | 'low' | 'medium' | 'high' | 'critical' | 'malicious'
 
@@ -894,6 +937,7 @@ function CreateRepoModal({ serverProxy, onClose, onCreated }: {
     writePolicy: 'allow' as WritePolicy,
     allowRedeployLatest: false,
     pullBlockSeverity: '' as PullBlockSeverity,
+    contentDisposition: 'attachment' as ContentDisposition,
   })
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
@@ -972,6 +1016,10 @@ function CreateRepoModal({ serverProxy, onClose, onCreated }: {
         body.formatConfig = withPullBlockSeverity(
           (body.formatConfig ?? {}) as Record<string, unknown>, form.format, form.pullBlockSeverity)
       }
+      if (hasContentDisposition(form.format, form.type) && form.contentDisposition === 'inline') {
+        body.formatConfig = withContentDisposition(
+          (body.formatConfig ?? {}) as Record<string, unknown>, form.contentDisposition)
+      }
       if (routable(form.type) && form.routingRuleId) {
         body.routingRuleId = form.routingRuleId
       }
@@ -1045,6 +1093,12 @@ function CreateRepoModal({ serverProxy, onClose, onCreated }: {
           allowLatest={form.allowRedeployLatest}
           onPolicyChange={p => setField('writePolicy', p)}
           onAllowLatestChange={v => setField('allowRedeployLatest', v)}
+        />
+      )}
+      {hasContentDisposition(form.format, form.type) && (
+        <ContentDispositionField
+          value={form.contentDisposition}
+          onChange={v => setField('contentDisposition', v)}
         />
       )}
       {hasLatestTag(form.format) && (
@@ -1383,6 +1437,7 @@ function EditRepoModal({
   const [writePolicy, setWritePolicy] = useState<WritePolicy>(readWritePolicy(repo.formatConfig))
   const [allowRedeployLatest, setAllowRedeployLatest] = useState(repo.formatConfig?.['allow_redeploy_latest'] === true)
   const [pullBlockSeverity, setPullBlockSeverity] = useState<PullBlockSeverity>(readPullBlockSeverity(repo.formatConfig))
+  const [contentDisposition, setContentDisposition] = useState<ContentDisposition>(readContentDisposition(repo.formatConfig))
   const memberCandidates = allRepos.filter(r => r.format === repo.format && r.type !== 'group')
   const originalStoreId = repo.blobStoreId ?? ''
   const storeChanged = blobStoreId !== originalStoreId
@@ -1513,6 +1568,10 @@ function EditRepoModal({
         updateBody.formatConfig = withPullBlockSeverity(
           (updateBody.formatConfig ?? repo.formatConfig ?? {}) as Record<string, unknown>, repo.format, pullBlockSeverity)
       }
+      if (hasContentDisposition(repo.format, repo.type)) {
+        updateBody.formatConfig = withContentDisposition(
+          (updateBody.formatConfig ?? repo.formatConfig ?? {}) as Record<string, unknown>, contentDisposition)
+      }
       if (repo.type === 'proxy') {
         const proxyConfig: Record<string, unknown> = {}
         for (const [k, v] of Object.entries(repo.proxyConfig ?? {})) {
@@ -1602,6 +1661,9 @@ function EditRepoModal({
             onPolicyChange={setWritePolicy}
             onAllowLatestChange={setAllowRedeployLatest}
           />
+        )}
+        {hasContentDisposition(repo.format, repo.type) && (
+          <ContentDispositionField value={contentDisposition} onChange={setContentDisposition} />
         )}
         {hasLatestTag(repo.format) && (
           <PullBlockField repoType={repo.type} value={pullBlockSeverity} onChange={setPullBlockSeverity} />
