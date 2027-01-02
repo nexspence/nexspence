@@ -446,7 +446,9 @@ are free, so a mistyped password never costs anything. After that each further
 failure doubles the wait — 1s, 2s, 4s … capped at 15 minutes — and the account's
 next attempt is refused with `429` and a `Retry-After` header *before* the
 password is hashed, so the attack stops paying for bcrypt. A successful login
-clears the count, and a quiet account forgets it after 30 minutes.
+clears the count, as does changing or resetting the account's password, and a
+quiet account forgets it after 30 minutes. The sign-in page says how long to
+wait.
 
 The budget is keyed on the account name rather than the client address,
 deliberately: an address is only as trustworthy as `http.trusted_proxies`, and

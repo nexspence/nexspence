@@ -131,6 +131,7 @@ components:
           properties:
             write_policy: { type: string, enum: [allow, allow_once, deny], description: "Hosted only." }
             allow_redeploy_latest: { type: boolean, description: "Hosted docker/oci under allow_once." }
+            content_disposition: { type: string, enum: [attachment, inline], description: "Hosted and proxy raw only. How HTML, XHTML and SVG are served; default attachment." }
             member_names:
               type: array
               items: { type: string }
@@ -223,6 +224,13 @@ components:
       properties:
         name:        { type: string }
         format:      { type: string }
+        scope:
+          type: object
+          description: "Repositories the policy targets. Without one, the repositories it is attached to."
+          properties:
+            repositoryName:  { type: string, description: "A single target." }
+            repositoryNames: { type: array, items: { type: string }, description: "Several targets. repositoryName, if also given, must be one of them." }
+            pathPrefix:      { type: string, description: "Narrows the target or attached repositories, together with any criteria pathPrefix." }
         notes:       { type: string }
         criteria:
           type: object
@@ -340,6 +348,7 @@ paths:
         refused with 403. A successful change bumps the JWT cutoff, so every
         existing browser session (including the caller's) stops working;
         `nxs_*` API tokens are separate credentials and keep working.
+        Success also lifts the account's failed-login throttle.
       operationId: changeMyPassword
       requestBody:
         required: true
@@ -827,6 +836,7 @@ paths:
         are refused with 403. The reset bumps the target's JWT cutoff, ending
         their existing browser sessions. Users changing their own password use
         `/api/v1/me/change-password`, which always verifies the current one.
+        Success also lifts the account's failed-login throttle.
       operationId: changePassword
       parameters:
         - { name: userId, in: path, required: true, schema: { type: string } }

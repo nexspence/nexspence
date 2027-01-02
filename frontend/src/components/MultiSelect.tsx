@@ -32,6 +32,11 @@ export function MultiSelect({ options, value, onChange, placeholder = '— Selec
   useEffect(() => {
     if (!open) { setSearch(''); return }
     function onClose() { setOpen(false) }
+    // The menu is fixed-positioned, so a page scroll detaches it from the
+    // trigger; scrolling its own list does not.
+    function onScroll(e: Event) {
+      if (!dropdownRef.current?.contains(e.target as Node)) setOpen(false)
+    }
     function onKey(e: KeyboardEvent) { if (e.key === 'Escape') setOpen(false) }
     function onMouseDown(e: MouseEvent) {
       const t = e.target as Node
@@ -42,12 +47,12 @@ export function MultiSelect({ options, value, onChange, placeholder = '— Selec
     }
     document.addEventListener('mousedown', onMouseDown)
     document.addEventListener('keydown', onKey)
-    window.addEventListener('scroll', onClose, true)
+    window.addEventListener('scroll', onScroll, true)
     window.addEventListener('resize', onClose)
     return () => {
       document.removeEventListener('mousedown', onMouseDown)
       document.removeEventListener('keydown', onKey)
-      window.removeEventListener('scroll', onClose, true)
+      window.removeEventListener('scroll', onScroll, true)
       window.removeEventListener('resize', onClose)
     }
   }, [open])

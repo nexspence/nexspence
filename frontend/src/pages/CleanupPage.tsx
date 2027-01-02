@@ -4,13 +4,20 @@ import { Trash2, RefreshCw, Plus, Play, Pencil, X, Check, AlertCircle, Folder, S
 import { nexusApi, apiErrorMessage } from '@/api/client'
 import type { CleanupPreviewResponse } from '@/api/client'
 import { Select } from '../components/Select'
+import { MultiSelect } from '../components/MultiSelect'
 import { HoloButton, HoloInput, HoloModal, HoloPill, Wizard } from '@/components/holo'
 import { Truncated } from '@/components/Truncated'
 import { tint } from '@/theme/color'
 
 interface CleanupScope {
   repositoryName?: string
+  repositoryNames?: string[]
   pathPrefix?: string
+}
+
+function scopeTargets(scope?: CleanupScope): string[] {
+  if (scope?.repositoryNames?.length) return scope.repositoryNames
+  return scope?.repositoryName ? [scope.repositoryName] : []
 }
 
 interface CleanupPolicy {
@@ -41,7 +48,7 @@ interface PolicyForm {
   nameGlob: string
   scheduleCron: string
   retainNVersions: string
-  scopeRepository: string
+  scopeRepositories: string[]
   scopePath: string
 }
 
@@ -62,7 +69,7 @@ const emptyForm = (): PolicyForm => ({
   pathPrefix: '', nameGlob: '',
   scheduleCron: '',
   retainNVersions: '',
-  scopeRepository: '',
+  scopeRepositories: [],
   scopePath: '',
 })
 
@@ -293,7 +300,7 @@ function PolicyModal({
       nameGlob: String(initial.criteria?.nameGlob ?? ''),
       scheduleCron: initial.scheduleCron ?? '',
       retainNVersions: String(initial.retainNVersions ?? ''),
-      scopeRepository: initial.scope?.repositoryName ?? '',
+      scopeRepositories: scopeTargets(initial.scope),
       scopePath: initial.scope?.pathPrefix ?? '',
     }
   })
@@ -327,7 +334,8 @@ function PolicyModal({
       ...(form.nameGlob.trim() ? { nameGlob: form.nameGlob.trim() } : {}),
     },
     scope: {
-      ...(form.scopeRepository ? { repositoryName: form.scopeRepository } : {}),
+      ...(form.scopeRepositories.length === 1 ? { repositoryName: form.scopeRepositories[0] } : {}),
+      ...(form.scopeRepositories.length > 1 ? { repositoryNames: form.scopeRepositories } : {}),
       ...(form.scopePath ? { pathPrefix: form.scopePath } : {}),
     },
   })
@@ -352,6 +360,10 @@ function PolicyModal({
 
   const LABEL = { fontSize: 12, fontWeight: 600 as const, color: 'var(--holo-text-dim)', textTransform: 'uppercase' as const, letterSpacing: '0.04em' }
 
+  const hasTargets = form.scopeRepositories.length > 0
+  // The path browser lists one repository's tree.
+  const browseRepo = form.scopeRepositories.length === 1 ? form.scopeRepositories[0] : ''
+
   // Scope section — shared between wizard and edit modal. Shown for all formats
   // (including '*') so a clear-all policy can be pinned to a repository.
   const scopeSection = (
@@ -365,42 +377,16 @@ function PolicyModal({
 
       {/* Repository picker */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-        <label style={LABEL}>Target repository</label>
-        <Select
-          options={[
-            { value: '', label: '— All repositories —' },
-            ...filteredRepos.map(r => ({
-              value: r.name,
-              label: r.name,
-              badge: (
-                <span style={{ width: 7, height: 7, borderRadius: '50%', background: FORMAT_COLOR[form.format] ?? 'var(--holo-c-gray)', flexShrink: 0, display: 'inline-block' }} />
-              ),
-            })),
-          ]}
-          value={form.scopeRepository}
-          onChange={v => setForm(f => ({ ...f, scopeRepository: v, scopePath: v ? f.scopePath : '' }))}
+        <label style={LABEL}>Target repositories</label>
+        <MultiSelect
+          options={filteredRepos.map(r => ({ value: r.name, label: r.name }))}
+          value={form.scopeRepositories}
+          onChange={names => setForm(f => ({ ...f, scopeRepositories: names, scopePath: names.length ? f.scopePath : '' }))}
+          placeholder="— Attached repositories —"
         />
-        {form.scopeRepository && (
-          <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 2 }}>
-            <span style={{
-              display: 'inline-flex', alignItems: 'center', gap: 5,
-              fontSize: 11, padding: '2px 8px', borderRadius: 999,
-              background: tint(FORMAT_COLOR[form.format] ?? 'var(--holo-c-gray)', 0.133),
-              color: FORMAT_COLOR[form.format] ?? 'var(--holo-c-gray)',
-              border: `1px solid ${tint(FORMAT_COLOR[form.format] ?? 'var(--holo-c-gray)', 0.267)}`,
-            }}>
-              <span style={{ width: 6, height: 6, borderRadius: '50%', background: FORMAT_COLOR[form.format] ?? 'var(--holo-c-gray)', display: 'inline-block' }} />
-              {form.scopeRepository}
-              <button
-                type="button"
-                onClick={() => setForm(f => ({ ...f, scopeRepository: '', scopePath: '' }))}
-                style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 0, color: 'inherit', display: 'flex', alignItems: 'center', marginLeft: 2 }}
-              >
-                <X size={10} />
-              </button>
-            </span>
-          </div>
-        )}
+        <span style={{ fontSize: 11, color: 'var(--holo-tx-fg-35)' }}>
+          Leave empty to run on the repositories this policy is attached to in their settings.
+        </span>
       </div>
 
       {/* Path input + Browse button */}
@@ -411,24 +397,24 @@ function PolicyModal({
             value={form.scopePath}
             onChange={set('scopePath')}
             placeholder="e.g. /releases/ (leave empty for all paths)"
-            disabled={!form.scopeRepository}
+            disabled={!hasTargets}
             style={{ flex: 1 }}
           />
           <HoloButton
             onClick={() => setShowBrowser(true)}
-            disabled={!form.scopeRepository}
-            title="Browse repository paths"
+            disabled={!browseRepo}
+            title={form.scopeRepositories.length > 1 ? 'Select a single repository to browse its paths' : 'Browse repository paths'}
           >
             Browse…
           </HoloButton>
         </div>
         <span style={{ fontSize: 11, color: 'var(--holo-tx-fg-35)' }}>
-          Leave empty to match all paths in the repository.
+          Leave empty to match all paths. Applies to every target repository.
         </span>
       </div>
 
       {/* Info banner */}
-      {form.scopeRepository && form.scopePath && (
+      {hasTargets && form.scopePath && (
         <div style={{
           display: 'flex', alignItems: 'flex-start', gap: 8,
           fontSize: 12, color: 'var(--holo-b)',
@@ -438,7 +424,7 @@ function PolicyModal({
         }}>
           <span style={{ fontSize: 14, flexShrink: 0 }}>ℹ</span>
           <span>
-            This policy will target <strong>{form.scopeRepository}</strong> at path{' '}
+            This policy will target <strong>{form.scopeRepositories.join(', ')}</strong> at path{' '}
             <code style={{ fontFamily: 'monospace', fontSize: 11 }}>{form.scopePath}</code>{' '}
             and all sub-paths.
           </span>
@@ -488,7 +474,7 @@ function PolicyModal({
           <Select
             options={FORMATS.map(f => ({ value: f, label: f === '*' ? 'All formats' : f }))}
             value={form.format}
-            onChange={v => setForm(f => ({ ...f, format: v, scopeRepository: '', scopePath: '' }))}
+            onChange={v => setForm(f => ({ ...f, format: v, scopeRepositories: [], scopePath: '' }))}
           />
         </div>
       </div>
@@ -546,9 +532,9 @@ function PolicyModal({
 
     return (
       <>
-        {showBrowser && form.scopeRepository && (
+        {showBrowser && browseRepo && (
           <PathBrowserModal
-            repoName={form.scopeRepository}
+            repoName={browseRepo}
             current={form.scopePath}
             onSelect={path => setForm(f => ({ ...f, scopePath: path }))}
             onClose={() => setShowBrowser(false)}
@@ -574,9 +560,9 @@ function PolicyModal({
   // ── Edit mode: flat modal ─────────────────────────────────────────────
   return (
     <>
-      {showBrowser && form.scopeRepository && (
+      {showBrowser && browseRepo && (
         <PathBrowserModal
-          repoName={form.scopeRepository}
+          repoName={browseRepo}
           current={form.scopePath}
           onSelect={path => setForm(f => ({ ...f, scopePath: path }))}
           onClose={() => setShowBrowser(false)}
@@ -606,7 +592,7 @@ function PolicyModal({
             <Select
               options={FORMATS.map(f => ({ value: f, label: f === '*' ? 'All formats' : f }))}
               value={form.format}
-              onChange={v => setForm(f => ({ ...f, format: v, scopeRepository: '', scopePath: '' }))}
+              onChange={v => setForm(f => ({ ...f, format: v, scopeRepositories: [], scopePath: '' }))}
             />
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -754,8 +740,8 @@ export default function CleanupPage() {
           <div className="holo-section-label" style={{ marginBottom: 4 }}>ADMINISTRATION / CLEANUP</div>
           <h1 style={{ fontSize: 20, fontWeight: 700, margin: '0 0 3px', letterSpacing: '-0.01em', lineHeight: 1.2, background: 'linear-gradient(110deg, var(--holo-a), var(--holo-b) 60%)', WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent', backgroundClip: 'text' as const }}>Cleanup Policies</h1>
           <p style={{ fontSize: 12, color: 'var(--holo-text-faint)', margin: 0, maxWidth: 560 }}>
-            Automate deletion of old, unused artifacts by criteria. Attach each policy to one or more
-            repositories under Repositories → repository settings — unattached policies do not delete anything.
+            Automate deletion of old, unused artifacts by criteria. Pick target repositories in a policy, or attach it
+            under Repositories → repository settings — a policy with neither does not delete anything.
           </p>
         </div>
         <div style={{ display: 'flex', gap: 10 }}>
@@ -849,14 +835,14 @@ export default function CleanupPage() {
                     )) : (
                       <span style={{ fontSize: 11, color: 'var(--holo-text-faint)' }}>{p.description || 'No criteria'}</span>
                     )}
-                    {p.scope?.repositoryName && (
+                    {scopeTargets(p.scope).length > 0 && (
                       <span style={{
                         fontSize: 10, padding: '1px 6px', borderRadius: 4,
                         background: 'rgba(34,211,238,0.10)', color: 'var(--holo-b)',
                         border: '1px solid rgba(34,211,238,0.25)',
-                        fontFamily: 'monospace', whiteSpace: 'nowrap',
+                        fontFamily: 'monospace', overflowWrap: 'anywhere',
                       }}>
-                        {p.scope.repositoryName}{p.scope.pathPrefix ? ` / ${p.scope.pathPrefix}` : ''}
+                        {scopeTargets(p.scope).join(', ')}{p.scope?.pathPrefix ? ` / ${p.scope.pathPrefix}` : ''}
                       </span>
                     )}
                     {p.description && criteria.length > 0 && (

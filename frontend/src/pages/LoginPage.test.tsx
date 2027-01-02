@@ -61,6 +61,31 @@ describe('LoginPage', () => {
     expect(alert).toHaveTextContent('Invalid username or password')
   })
 
+  it.each([
+    ['1', 'Try again in 1 second.'],
+    ['32', 'Try again in 32 seconds.'],
+    ['60', 'Try again in 1 minute.'],
+    ['900', 'Try again in 15 minutes.'],
+    [undefined, 'Try again later.'],
+  ])('says the account is throttled on 429 with Retry-After %s', async (retryAfter, wait) => {
+    server.use(
+      http.post('/api/v1/login', () =>
+        HttpResponse.json(
+          { error: 'too many failed attempts' },
+          { status: 429, headers: retryAfter ? { 'Retry-After': retryAfter } : {} }
+        )
+      )
+    )
+    const user = userEvent.setup()
+    renderLogin()
+    await user.type(screen.getByLabelText('Username'), 'admin')
+    await user.type(screen.getByLabelText('Password'), 'admin123')
+    await user.click(screen.getByRole('button', { name: 'Sign in' }))
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(`Too many sign-in attempts. ${wait}`)
+    expect(alert).not.toHaveTextContent('Invalid username or password')
+  })
+
   it('shows the loading state while signing in', async () => {
     let release: () => void = () => {}
     const gate = new Promise<void>((r) => { release = r })

@@ -18,6 +18,15 @@ import (
 // mistyped a password this morning is not penalized tonight.
 const entryTTL = 30 * time.Minute
 
+// storeTimeout bounds the writes, which outlive the request that caused them.
+const storeTimeout = 5 * time.Second
+
+// detach keeps a client that hangs up from stopping its own failure being
+// counted, or a clear being made.
+func detach(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
+}
+
 // Policy describes how quickly failures escalate.
 type Policy struct {
 	// Threshold is how many failures are tolerated before delays begin, so a
@@ -39,13 +48,16 @@ type state struct {
 	failures     int
 	blockedUntil time.Time
 	lastSeen     time.Time
+	// unshared marks a count the store did not accept: only this node has it.
+	unshared bool
 }
 
-// Store persists failure state across nodes. Implementations must tolerate a
-// missing key by returning ok=false.
+// Store persists failure state across nodes. Load returns ok=false only when the
+// store could not answer; a key it does not hold is ok with zero failures, so
+// that a count cleared on one node is cleared for all of them.
 type Store interface {
 	Load(ctx context.Context, key string) (failures int, blockedUntil time.Time, ok bool)
-	Save(ctx context.Context, key string, failures int, blockedUntil time.Time, ttl time.Duration)
+	Save(ctx context.Context, key string, failures int, blockedUntil time.Time, ttl time.Duration) error
 	Delete(ctx context.Context, key string)
 }
 
@@ -96,18 +108,25 @@ func (g *Guard) RecordFailure(ctx context.Context, username string) {
 	}
 	key := normalize(username)
 	now := g.now()
+	ctx, cancel := detach(ctx)
+	defer cancel()
 
 	failures, _ := g.load(ctx, key)
 	failures++
 	blockedUntil := now.Add(g.penalty(failures))
 
+	// Counted here before the store is asked, so that attempts arriving while a
+	// slow store is being written to already see it.
+	entry := &state{failures: failures, blockedUntil: blockedUntil, lastSeen: now, unshared: g.store != nil}
 	g.mu.Lock()
 	g.sweep(now)
-	g.entries[key] = &state{failures: failures, blockedUntil: blockedUntil, lastSeen: now}
+	g.entries[key] = entry
 	g.mu.Unlock()
 
-	if g.store != nil {
-		g.store.Save(ctx, key, failures, blockedUntil, entryTTL)
+	if g.store != nil && g.store.Save(ctx, key, failures, blockedUntil, entryTTL) == nil {
+		g.mu.Lock()
+		entry.unshared = false
+		g.mu.Unlock()
 	}
 }
 
@@ -124,6 +143,8 @@ func (g *Guard) RecordSuccess(ctx context.Context, username string) {
 	g.mu.Unlock()
 
 	if g.store != nil {
+		ctx, cancel := detach(ctx)
+		defer cancel()
 		g.store.Delete(ctx, key)
 	}
 }
@@ -147,20 +168,33 @@ func (g *Guard) penalty(failures int) time.Duration {
 	return d
 }
 
-// load reads the shared store first so that HA nodes agree, falling back to the
-// in-process map when there is no store or the key is absent from it.
+// load reads the shared store first so that HA nodes agree. The in-process map
+// answers when there is no store or it cannot be read. A count the store never
+// received is added on top of what the store says. Otherwise a key the store
+// does not hold has been cleared, possibly on another node, and a local copy of
+// it is stale.
 func (g *Guard) load(ctx context.Context, key string) (int, time.Time) {
+	var (
+		failures     int
+		blockedUntil time.Time
+		answered     bool
+	)
 	if g.store != nil {
-		if failures, blockedUntil, ok := g.store.Load(ctx, key); ok {
-			return failures, blockedUntil
-		}
+		failures, blockedUntil, answered = g.store.Load(ctx, key)
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if e, ok := g.entries[key]; ok {
+	e, ok := g.entries[key]
+	switch {
+	case !ok || answered && !e.unshared:
+		return failures, blockedUntil
+	case !answered:
 		return e.failures, e.blockedUntil
 	}
-	return 0, time.Time{}
+	if e.blockedUntil.After(blockedUntil) {
+		blockedUntil = e.blockedUntil
+	}
+	return max(failures, e.failures), blockedUntil
 }
 
 // sweep drops entries nobody has touched for entryTTL. Callers hold g.mu.
