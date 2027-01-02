@@ -239,6 +239,18 @@ export interface ScannerStatus {
   message: string
 }
 
+export interface SBOMFeatureStatus {
+  syft: ScannerStatus
+  signingReady: boolean
+}
+
+export interface OCIArtifactResponse {
+  artifactDigest: string
+  artifactPath?: string
+  subjectDigest: string
+  format?: string
+}
+
 export interface ReplicationRuleInput {
   name: string
   source_repo: string
@@ -518,10 +530,24 @@ export const nexspenceApi = {
   // Browse — what refers to an image manifest (signatures, SBOMs, attestations).
   // A referrer only points at its subject, never the other way round, so this is
   // the only way the UI can show them grouped under the image they describe.
-  getOCIReferrers: (repository: string, image: string, digest: string) =>
+  getOCIReferrers: (repository: string, image: string, reference: string) =>
     apiClient.get<OCIReferrersResponse>(
       `/api/v1/browse/repositories/${encodeURIComponent(repository)}/oci-referrers`,
-      { params: { image, digest } },
+      { params: { image, reference } },
+    ),
+
+  // On-demand SBOM generation and local signing for hosted OCI images.
+  getSBOMStatus: () => apiClient.get<SBOMFeatureStatus>('/api/v1/security/sbom'),
+  // The format is optional on purpose: the server resolves the effective one
+  // from the request or from the configured default, and the panel must not
+  // choose one the operator configured away.
+  generateOCISBOM: (repository: string, body: { imageName: string; reference: string; format?: 'spdx-json' | 'cyclonedx-json' }) =>
+    apiClient.post<OCIArtifactResponse>(
+      `/api/v1/browse/repositories/${encodeURIComponent(repository)}/oci-sbom`, body,
+    ),
+  signOCIImage: (repository: string, body: { imageName: string; reference: string }) =>
+    apiClient.post<OCIArtifactResponse>(
+      `/api/v1/browse/repositories/${encodeURIComponent(repository)}/oci-signature`, body,
     ),
 
   // Browse — Raw file tree (path hierarchy from assets)

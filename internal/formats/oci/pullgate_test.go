@@ -242,6 +242,24 @@ func TestPullGate_PlatformManifestJudgedByItsIndex(t *testing.T) {
 	deniedMessage(t, env.pull(http.MethodGet, "hosted", "app", amdDigest))
 }
 
+// An image index is a container image: it declares no artifact type of its
+// own, and the gate must not read that as "not an image" and serve a
+// multi-arch image that was never scanned.
+func TestPullGate_IndexIsRefusedAsUnscanned(t *testing.T) {
+	env := setupGate(gatedRepo("hosted", domain.TypeHosted, "critical"))
+	amd := imageManifest(digest("cfg-amd64"), digest("layer-amd64"))
+	amdDigest := env.push(t, "hosted", "app", digest(amd), ociManifestCT, amd)
+	index := fmt.Sprintf(`{"schemaVersion":2,"mediaType":%q,"manifests":[`+
+		`{"mediaType":%q,"digest":%q,"size":1,"platform":{"architecture":"amd64","os":"linux"}}]}`,
+		ociIndexType, ociManifestCT, amdDigest)
+	env.push(t, "hosted", "app", "2.0", ociIndexType, index)
+
+	deniedMessage(t, env.pull(http.MethodGet, "hosted", "app", "2.0"))
+
+	env.scan(t, "hosted", "app", "2.0", domain.ScanStatusOK, domain.ScanSummary{}, time.Minute)
+	assert.Equal(t, http.StatusOK, env.pull(http.MethodGet, "hosted", "app", "2.0").Code)
+}
+
 // A signature or SBOM is not an image Trivy scans; refusing it as unscanned
 // would break `cosign verify` against a gated repository.
 func TestPullGate_NonImageArtifactNotRefusedAsUnscanned(t *testing.T) {
@@ -365,4 +383,15 @@ func TestPullGate_ProxyServesWhenScanIsOfOtherContent(t *testing.T) {
 	assert.Equal(t, http.StatusOK, env.pull(http.MethodGet, "proxy", "library/app", "1.0").Code)
 	env.scanRecording(t, "proxy", "library/app", "1.0", strings.TrimPrefix(digest(body), "sha256:"), domain.ScanSummary{Critical: 1})
 	assert.Equal(t, http.StatusForbidden, env.pull(http.MethodGet, "proxy", "library/app", "1.0").Code)
+}
+
+// IsContainerImage is the one rule that says what a container image is. The
+// pull gate and the browse panel both use it, so they cannot drift apart: an
+// image index declares no artifact type of its own, and it is still an image.
+func TestIsContainerImage(t *testing.T) {
+	assert.True(t, oci.IsContainerImage(""), "an image index declares no artifact type")
+	assert.True(t, oci.IsContainerImage("application/vnd.oci.image.config.v1+json"))
+	assert.True(t, oci.IsContainerImage("application/vnd.docker.container.image.v1+json"))
+	assert.False(t, oci.IsContainerImage("application/vnd.cncf.helm.config.v1+json"), "a Helm chart is not an image")
+	assert.False(t, oci.IsContainerImage("application/spdx+json"), "an SBOM is not an image")
 }

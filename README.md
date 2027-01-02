@@ -159,6 +159,8 @@ View the full site with interactive architecture diagram, install guide, and com
 
 ### OCI, Vulnerabilities & Monitoring
 
+On-demand OCI SBOM generation and local image signing are available for hosted images. See the [design contract](docs/oci-sbom-local-signing-design.md) and [operator guide](docs/oci-sbom-signing.md) for configuration, permissions, API usage, and troubleshooting.
+
 <table>
   <tr>
     <td><img src="website/assets/screenshots/browse_oci.PNG" alt="OCI repository" width="480"></td>
@@ -420,7 +422,7 @@ Every release is listed in **[CHANGELOG.md](CHANGELOG.md)**.
 | 69 | Blob GC — age-gated orphan collection, global cron scheduler, UI panel | ✓ complete |
 | 70 | OpenTelemetry tracing — spans across API, proxy and background jobs, trace_id in structured logs | ✓ complete |
 | CLI | [`nxs` CLI](https://github.com/nexspence/nxs) — terminal & CI/CD client, v0.1.0 | ✓ complete |
-| next | SBOM generation, cosign image signing | planned |
+| 71 | SBOM generation, cosign image signing — on-demand OCI 1.1 referrers bound to the subject digest | ✓ complete |
 
 ---
 

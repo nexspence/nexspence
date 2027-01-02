@@ -548,6 +548,120 @@ paths:
                         type: array
                         items: { $ref: '#/components/schemas/Asset' }
 
+  # ── OCI SBOM generation and local signing ────────────────────
+
+  /api/v1/security/sbom:
+    get:
+      tags: [Security]
+      summary: Get SBOM and local-signing readiness
+      description: Admin only. Returns Syft status and a signing readiness boolean; never returns key material or its password.
+      operationId: getSBOMStatus
+      security:
+        - basicAuth: []
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Feature readiness
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [syft, signingReady]
+                properties:
+                  syft:
+                    type: object
+                    properties:
+                      state: { type: string, enum: [disabled, missing, broken, ready] }
+                      version: { type: string }
+                      path: { type: string }
+                      message: { type: string }
+                  signingReady: { type: boolean }
+        '401': { description: Unauthorized }
+        '403': { description: Admin access required }
+
+  /api/v1/browse/repositories/{name}/oci-sbom:
+    post:
+      tags: [Security]
+      summary: Generate and publish an OCI SBOM
+      description: Admin only. Generates an SBOM on demand for a hosted Docker/OCI image and publishes an OCI 1.1 referrer bound to the resolved manifest digest. Image pushes do not trigger generation.
+      operationId: generateOCISBOM
+      security:
+        - basicAuth: []
+        - bearerAuth: []
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string }, description: Hosted Docker/OCI repository name }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [imageName, reference]
+              properties:
+                imageName: { type: string, example: demo/node-service }
+                reference: { type: string, example: '1.0.0' }
+                format: { type: string, enum: [spdx-json, cyclonedx-json], description: "Omitted means the configured sbom.default_format" }
+      responses:
+        '201':
+          description: SBOM artifact published
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [artifactDigest, subjectDigest, format]
+                properties:
+                  artifactDigest: { type: string }
+                  artifactPath: { type: string }
+                  subjectDigest: { type: string }
+                  format: { type: string, enum: [spdx-json, cyclonedx-json] }
+        '400': { description: Invalid target or unsupported format }
+        '401': { description: Unauthorized }
+        '403': { description: Admin access required }
+        '404': { description: Image or repository not found }
+        '500': { description: Generation failed or the output exceeded the configured limit }
+        '503': { description: Syft is disabled or unavailable }
+        '504': { description: Generation exceeded the configured timeout }
+
+  /api/v1/browse/repositories/{name}/oci-signature:
+    post:
+      tags: [Security]
+      summary: Sign and publish an OCI image digest
+      description: Admin only. Uses the server-configured local PEM key and publishes a Cosign-compatible signature as an OCI 1.1 referrer. Private key material is not accepted in the request.
+      operationId: signOCIImage
+      security:
+        - basicAuth: []
+        - bearerAuth: []
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string }, description: Hosted Docker/OCI repository name }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [imageName, reference]
+              properties:
+                imageName: { type: string, example: demo/node-service }
+                reference: { type: string, example: '1.0.0' }
+      responses:
+        '201':
+          description: Signature artifact published
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [artifactDigest, subjectDigest]
+                properties:
+                  artifactDigest: { type: string }
+                  artifactPath: { type: string }
+                  subjectDigest: { type: string }
+        '400': { description: Invalid target }
+        '401': { description: Unauthorized }
+        '403': { description: Admin access required }
+        '404': { description: Image or repository not found }
+        '500': { description: Publishing the signature artifact failed }
+        '503': { description: Local signing is disabled or unavailable }
+
   # ── Components ───────────────────────────────────────────────
 
   /service/rest/v1/components:

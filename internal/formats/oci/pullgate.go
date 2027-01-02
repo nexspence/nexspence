@@ -45,6 +45,22 @@ var imageConfigTypes = []string{
 	"application/vnd.oci.image.config.v1+json",
 }
 
+// IsContainerImage reports whether a manifest that declares the given artifact
+// type is a container image. An image index — the manifest a multi-arch push
+// creates — declares no artifact type of its own, and it is an image all the
+// same; so is a manifest stored before the registry recorded a type at all.
+// Anything that names a type of its own is an image only when that type is an
+// image config: a Helm chart, an SBOM, a signature and a WASM module are not.
+//
+// The pull gate and the browse tree both answer from this, so the gate that
+// refuses an image and the panel that offers to sign one cannot drift apart.
+func IsContainerImage(artifactType string) bool {
+	if artifactType == "" {
+		return true
+	}
+	return slices.Contains(imageConfigTypes, artifactType)
+}
+
 // indexMediaTypes are the media types of a manifest that lists per-platform
 // manifests.
 var indexMediaTypes = []string{
@@ -155,7 +171,7 @@ func (h *Handler) manifestScan(ctx context.Context, repoName, imageName, referen
 	}
 	image = true
 	if comp, cerr := h.deps.Components.Get(ctx, asset.ComponentID); cerr == nil && comp != nil {
-		if at, _ := comp.Extra[extraArtifactTypeKey].(string); at != "" && !slices.Contains(imageConfigTypes, at) {
+		if at, _ := comp.Extra[extraArtifactTypeKey].(string); !IsContainerImage(at) {
 			image = false
 		}
 	}

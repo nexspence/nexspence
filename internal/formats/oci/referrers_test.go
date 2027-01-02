@@ -918,3 +918,51 @@ func TestReferrers_RejectsNonGET(t *testing.T) {
 	r.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusMethodNotAllowed, w.Code)
 }
+
+func TestPublishArtifact_CreatesSubjectBoundReferrer(t *testing.T) {
+	repo := hostedOCIRepo("r1", "oci-hosted")
+	r, deps := setupWithDeps(repo)
+	subjectDigest := pushManifestBody(t, r, repo.Name, "app/service", "1.2.3", helmChartManifest)
+	payload := []byte(`{"spdxVersion":"SPDX-2.3"}`)
+
+	published, err := oci.PublishArtifact(t.Context(), deps, repo.Name, "app/service", subjectDigest,
+		"application/spdx+json", "application/spdx+json", payload)
+	require.NoError(t, err)
+	assert.Regexp(t, `^sha256:[0-9a-f]{64}$`, published.Digest)
+	assert.Equal(t, subjectDigest, published.SubjectDigest)
+
+	_, _, descriptors := getReferrers(t, r, repo.Name, "app/service", subjectDigest, "")
+	require.Len(t, descriptors, 1)
+	assert.Equal(t, published.Digest, descriptors[0].Digest)
+	assert.Equal(t, "application/spdx+json", descriptors[0].ArtifactType)
+
+	manifestResp := getManifest(t, r, repo.Name, "app/service", published.Digest)
+	require.Equal(t, http.StatusOK, manifestResp.Code)
+	var manifest map[string]any
+	require.NoError(t, json.Unmarshal(manifestResp.Body.Bytes(), &manifest))
+	assert.Equal(t, "application/spdx+json", manifest["artifactType"])
+	subject := manifest["subject"].(map[string]any)
+	assert.Equal(t, subjectDigest, subject["digest"])
+	layers := manifest["layers"].([]any)
+	layer := layers[0].(map[string]any)
+	blobResp := getArtifactBlob(t, r, repo.Name, "app/service", layer["digest"].(string))
+	require.Equal(t, http.StatusOK, blobResp.Code)
+	assert.Equal(t, payload, blobResp.Body.Bytes())
+}
+
+func TestPublishArtifact_RejectsUnknownSubject(t *testing.T) {
+	repo := hostedOCIRepo("r1", "oci-hosted")
+	_, deps := setupWithDeps(repo)
+	_, err := oci.PublishArtifact(t.Context(), deps, repo.Name, "app/service", "sha256:"+strings.Repeat("a", 64),
+		"application/spdx+json", "application/spdx+json", []byte(`{}`))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "subject manifest")
+}
+
+func getArtifactBlob(t *testing.T, r *gin.Engine, repoName, imageName, digest string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, "/repository/"+repoName+"/v2/"+imageName+"/blobs/"+digest, nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	return w
+}

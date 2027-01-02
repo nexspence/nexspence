@@ -105,7 +105,9 @@ type browseNode struct {
 	ArtifactType string `json:"artifactType"`
 	// Lazy marks a node whose content is loaded on demand — an image node in
 	// the name level of the Docker tree.
-	Lazy     bool         `json:"lazy"`
+	Lazy bool `json:"lazy"`
+	// IsImage is the server's own answer to "is this a container image".
+	IsImage  bool         `json:"isImage"`
 	Children []browseNode `json:"children"`
 }
 
@@ -317,6 +319,61 @@ func TestBrowse_DockerTree_Categories(t *testing.T) {
 	blob, ok := findChild(blobs, "sha256:layerblob")
 	require.True(t, ok)
 	assert.Equal(t, "blob", blob.Kind)
+}
+
+// The leaf carries the server's own answer to "is this a container image", so
+// the panel need not re-derive it from a display label. A multi-arch image
+// index declares no artifact type of its own and is still an image; a chart,
+// an SBOM and a blob are not.
+func TestBrowse_DockerTree_LeafCarriesIsImage(t *testing.T) {
+	r, repos, comps, _, _, _ := mountBrowse(t)
+	seedRepo(t, repos, &domain.Repository{ID: "d1", Name: "docker-host", Format: domain.FormatDocker, Type: domain.TypeHosted})
+	comps.DockerRowsByRepo = map[string][]domain.DockerBrowseRow{
+		"docker-host": {
+			// A tag and a manifest of a multi-arch index: an index declares no
+			// artifact type, which is exactly why the label cannot answer it.
+			{ComponentID: "tag-index", ImageName: "app", Version: "latest", SamplePath: "/manifests/app/latest"},
+			{ComponentID: "index", ImageName: "app", Version: "sha256:index", SamplePath: "/manifests/app/sha256:index"},
+			{ComponentID: "single", ImageName: "app", Version: "sha256:single", SamplePath: "/manifests/app/sha256:single", ArtifactType: "application/vnd.oci.image.config.v1+json"},
+			{ComponentID: "chart", ImageName: "app", Version: "sha256:chart", SamplePath: "/manifests/app/sha256:chart", ArtifactType: "application/vnd.cncf.helm.config.v1+json"},
+			{ComponentID: "sbom", ImageName: "app", Version: "sha256:sbom", SamplePath: "/manifests/app/sha256:sbom", ArtifactType: "application/spdx+json"},
+			// A blob is a layer, never an image — whatever type it may carry.
+			{ComponentID: "blob", ImageName: "app", Version: "sha256:blob", SamplePath: "/blobs/app/sha256:blob", ArtifactType: "application/vnd.oci.image.config.v1+json"},
+		},
+	}
+
+	rec := do(t, r, http.MethodGet, "/api/v1/browse/repositories/docker-host/docker-tree?image=app", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var got browseTreeResp
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+
+	tags, ok := findChild(got.Root, "Tags")
+	require.True(t, ok)
+	tag, ok := findChild(tags, "latest")
+	require.True(t, ok)
+	assert.True(t, tag.IsImage, "a tag of a multi-arch index is an image")
+
+	manifests, ok := findChild(got.Root, "Manifests")
+	require.True(t, ok)
+	for _, tc := range []struct {
+		version string
+		isImage bool
+	}{
+		{"sha256:index", true},
+		{"sha256:single", true},
+		{"sha256:chart", false},
+		{"sha256:sbom", false},
+	} {
+		leaf, ok := findChild(manifests, tc.version)
+		require.True(t, ok, "leaf %s", tc.version)
+		assert.Equal(t, tc.isImage, leaf.IsImage, "leaf %s", tc.version)
+	}
+
+	blobs, ok := findChild(got.Root, "Blobs")
+	require.True(t, ok)
+	blob, ok := findChild(blobs, "sha256:blob")
+	require.True(t, ok)
+	assert.False(t, blob.IsImage, "a blob is never an image")
 }
 
 // TestBrowse_DockerTree_DuplicateRow exercises the leaf-dedup short-circuit in

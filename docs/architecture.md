@@ -225,7 +225,7 @@ Pure business logic; no HTTP concerns; depend only on repository interfaces.
 | `NexusMigrationService` | Import a live Nexus OSS instance over its REST API — repositories, artifacts, privileges, roles, users, routing rules — one goroutine per job, pausable, and re-attached on startup |
 | `DownloadCounter` | In-memory download aggregation, flushed to the DB every 10s |
 | Authenticators (`internal/auth`) | `LDAPService` bind + group sync · `OIDCService` id_token exchange + PKCE · `SAMLService` |
-| **[Phase 8]** `SBOMService` | Not built. Would generate SPDX / CycloneDX from component + asset metadata |
+| `SBOMService` | On-demand Syft SBOM generation and local Cosign-compatible digest signing; both publish OCI 1.1 referrers. See [OCI SBOM and local signing](oci-sbom-signing.md). |
 | **[Phase 9]** `AnalyticsService` | Not built. Would give daily download buckets, top-N packages, bandwidth |
 
 ### Repository Layer

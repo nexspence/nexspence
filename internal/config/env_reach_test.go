@@ -84,6 +84,7 @@ var validated = map[string]bool{
 	"auth.encryption_key":  true, // base64 of 32 bytes
 	"auth.jwt_secret":      true, // at least 32 characters
 	"storage.default_type": true, // local, s3 or azure
+	"sbom.default_format":  true, // spdx-json or cyclonedx-json
 }
 
 func fmtVal(v reflect.Value) string {

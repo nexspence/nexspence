@@ -30,6 +30,7 @@ type Config struct {
 	Cleanup   CleanupConfig   `mapstructure:"cleanup"`
 	GC        GCConfig        `mapstructure:"gc"`
 	Scan      ScanConfig      `mapstructure:"scan"`
+	SBOM      SBOMConfig      `mapstructure:"sbom"`
 	Promotion PromotionConfig `mapstructure:"promotion"`
 	Audit     AuditConfig     `mapstructure:"audit"`
 	Docker    DockerConfig    `mapstructure:"docker"`
@@ -563,6 +564,45 @@ type ScanConfig struct {
 	Trivy TrivyConfig `mapstructure:"trivy"`
 }
 
+// SBOMConfig configures explicit OCI SBOM generation and local image signing.
+type SBOMConfig struct {
+	Enabled        bool          `mapstructure:"enabled"`
+	Syft           SyftConfig    `mapstructure:"syft"`
+	Timeout        time.Duration `mapstructure:"timeout"`
+	MaxOutputBytes int64         `mapstructure:"max_output_bytes"`
+	DefaultFormat  string        `mapstructure:"default_format"`
+	Signing        SigningConfig `mapstructure:"signing"`
+}
+
+// SyftConfig points Nexspence at an operator-supplied Syft executable.
+type SyftConfig struct {
+	Bin string `mapstructure:"bin"`
+}
+
+// SigningConfig holds the path to a local PEM private key. Key bytes are never
+// copied into the API or persisted by Nexspence.
+type SigningConfig struct {
+	Enabled        bool   `mapstructure:"enabled"`
+	PrivateKeyPath string `mapstructure:"private_key_path"`
+	Password       string `mapstructure:"password"`
+}
+
+func validateSBOM(c SBOMConfig) error {
+	if c.Timeout <= 0 {
+		return fmt.Errorf("sbom.timeout must be greater than zero")
+	}
+	if c.MaxOutputBytes <= 0 {
+		return fmt.Errorf("sbom.max_output_bytes must be greater than zero")
+	}
+	if c.DefaultFormat != "spdx-json" && c.DefaultFormat != "cyclonedx-json" {
+		return fmt.Errorf("sbom.default_format must be spdx-json or cyclonedx-json")
+	}
+	if c.Signing.Enabled && strings.TrimSpace(c.Signing.PrivateKeyPath) == "" {
+		return fmt.Errorf("sbom.signing.private_key_path is required when signing is enabled")
+	}
+	return nil
+}
+
 // TrivyConfig points nexspence at a Trivy binary the operator supplies, and at
 // the vulnerability database that binary should read.
 //
@@ -708,6 +748,14 @@ func Load(path string) (*Config, error) {
 	v.SetDefault("gc.schedule", "0 3 * * 0")
 	v.SetDefault("gc.min_age", "24h")
 	v.SetDefault("scan.enabled", true)
+	v.SetDefault("sbom.enabled", false)
+	v.SetDefault("sbom.syft.bin", "syft")
+	v.SetDefault("sbom.timeout", "10m")
+	v.SetDefault("sbom.max_output_bytes", int64(64<<20))
+	v.SetDefault("sbom.default_format", "spdx-json")
+	v.SetDefault("sbom.signing.enabled", false)
+	v.SetDefault("sbom.signing.private_key_path", "")
+	v.SetDefault("sbom.signing.password", "")
 	// Nightly, off-peak: a full re-scan re-queries OSV.dev per component and
 	// re-runs Trivy per image.
 	v.SetDefault("scan.schedule", "0 3 * * *")
@@ -905,6 +953,9 @@ func Load(path string) (*Config, error) {
 		return nil, err
 	}
 	if err := ValidateSAML(cfg.SAML); err != nil {
+		return nil, err
+	}
+	if err := validateSBOM(cfg.SBOM); err != nil {
 		return nil, err
 	}
 	if t := cfg.Tracing; t.Enabled {
