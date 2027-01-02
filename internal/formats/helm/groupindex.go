@@ -55,8 +55,11 @@ const (
 	// groupIndexFetches bounds how many proxy members' upstream indexes one
 	// build fetches at a time. Each parsed upstream index costs memory in
 	// proportion to its size, and a few public repositories run to tens of
-	// megabytes.
-	groupIndexFetches = 4
+	// megabytes: parsing one 30 MB index peaks around 420 MB of live heap, so
+	// four of them at a time come near 1.7 GB — more than a 3 GiB pod can
+	// hold together with the rest of the server. Two at a time keeps the
+	// peak near 900 MB and the build only a little slower.
+	groupIndexFetches = 2
 )
 
 var (
@@ -274,10 +277,18 @@ func (h *Handler) groupProxyPart(ctx context.Context, g *groupIndex, group *doma
 
 // groupInterval is how often a part built from proxies is rebuilt: the
 // shortest freshness window among them.
+//
+// A member that is never revalidated (metadata_max_age 0) does not shorten
+// it: it says its stored index stays as it is, so the group has no reason to
+// rebuild because of it. Counting it as a zero would also leave the group
+// with no interval at all, and the rebuild loop would then wake every ten
+// milliseconds for the life of the process.
 func (h *Handler) groupInterval(proxies []*domain.Repository) time.Duration {
 	interval := anyAge
 	for _, p := range proxies {
-		interval = min(interval, h.indexMaxAge(p))
+		if age := h.indexMaxAge(p); age > 0 {
+			interval = min(interval, age)
+		}
 	}
 	return interval
 }
@@ -319,6 +330,22 @@ func (h *Handler) startGroupBuildLocked(g *groupIndex, fromStore bool) <-chan st
 	g.flight = done
 	group, proxies, key, interval := g.group, g.proxies, g.key, g.interval
 	go func() {
+		// A panic in the build must not take the process down: this goroutine
+		// has no recovery middleware above it, and the requests waiting for
+		// the build still owe them an outcome. The group is left without a
+		// part, so the next request builds it again.
+		closed := false
+		defer func() {
+			if r := recover(); r != nil {
+				g.mu.Lock()
+				if !closed {
+					g.flight = nil
+					g.lastUsed = time.Time{}
+					close(done)
+				}
+				g.mu.Unlock()
+			}
+		}()
 		wait := time.Duration(0)
 		if fromStore {
 			wait = groupBuildWait
@@ -330,6 +357,7 @@ func (h *Handler) startGroupBuildLocked(g *groupIndex, fromStore bool) <-chan st
 				// The group was deleted: let the rebuild loop forget it.
 				g.lastUsed = time.Time{}
 				g.flight = nil
+				closed = true
 				close(done)
 				return
 			}
@@ -343,6 +371,7 @@ func (h *Handler) startGroupBuildLocked(g *groupIndex, fromStore bool) <-chan st
 			g.builtAt = time.Time{}
 		}
 		g.flight = nil
+		closed = true
 		close(done)
 	}()
 	return done
@@ -506,6 +535,12 @@ func (h *Handler) rebuildDueGroups() (time.Duration, bool) {
 		switch {
 		case time.Since(g.lastUsed) > groupIndexIdle:
 			delete(gs.groups, id)
+		case g.interval <= 0:
+			// A group whose interval is not known yet — it was registered by
+			// a request that has not worked out its members' freshness — has
+			// nothing to rebuild, and must not shorten the wait: a zero here
+			// would make the loop wake every ten milliseconds for the life of
+			// the process.
 		default:
 			shortest = min(shortest, g.interval)
 			if g.part != nil && time.Since(g.builtAt) >= g.interval {
