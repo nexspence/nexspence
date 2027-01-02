@@ -155,6 +155,8 @@ func FormatToEcosystem(format string) string {
 		return "PyPI"
 	case "cargo":
 		return "crates.io"
+	case "pub":
+		return "Pub"
 	default:
 		return ""
 	}

@@ -36,6 +36,7 @@ const PUSH: Record<string, RegExp> = {
   conda: /-T mypackage-1\.0\.0-py311_0\.conda/,
   terraform: /upload\/linux\/amd64|-X PUT/,
   huggingface: /-X PUT/,
+  pub: /dart pub publish/,
   raw: /-T myfile\.tar\.gz/,
 }
 

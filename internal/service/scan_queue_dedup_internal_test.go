@@ -2,7 +2,14 @@ package service
 
 import (
 	"context"
+	"net/http"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/nexspence-oss/nexspence/internal/domain"
+	"github.com/nexspence-oss/nexspence/internal/testutil"
 )
 
 // A trigger for a component already waiting in the automatic queue is
@@ -36,5 +43,22 @@ func TestScanService_CoversFormat(t *testing.T) {
 	}
 	if ok, why := s.CoversFormat(ctx, "docker"); ok || why == "" {
 		t.Fatalf("docker without Trivy = %v, %q", ok, why)
+	}
+}
+
+// CoversFormat lets auto-promotion wait for a scan, so Scan must accept every
+// format it names.
+func TestScanService_ScanAcceptsEveryOSVFormat(t *testing.T) {
+	ctx := context.Background()
+	for _, format := range []string{"maven", "maven2", "npm", "pypi", "cargo", "pub"} {
+		require.NotEmpty(t, FormatToEcosystem(format), format)
+		comps := testutil.NewComponentRepo()
+		comp := &domain.Component{ID: "x", Format: format, Name: "a", Version: "1.0.0"}
+		require.NoError(t, comps.Create(ctx, comp))
+		s := NewScanService(comps, "")
+		// Nothing listens here: the scan is accepted and records the failed query.
+		s.OSVClient = &OSVClient{BaseURL: "http://127.0.0.1:1", HTTPClient: http.DefaultClient}
+		_, err := s.Scan(ctx, comp.ID, "")
+		assert.NoError(t, err, format)
 	}
 }

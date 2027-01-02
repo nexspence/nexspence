@@ -861,6 +861,7 @@ const FORMAT_COLORS: Record<string, string> = {
   cran: '#276dc3',
   alpine: '#0d597f',
   huggingface: 'var(--holo-c-yellow)',
+  pub: '#0175c2',
 }
 
 // Colors for the artifact-type labels the registry browse tree reports. A media

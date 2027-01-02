@@ -40,6 +40,8 @@ const (
 	FormatCRAN        RepoFormat = "cran"
 	FormatAlpine      RepoFormat = "alpine"
 	FormatHuggingFace RepoFormat = "huggingface"
+	// FormatPub is the Dart and Flutter package repository protocol.
+	FormatPub RepoFormat = "pub"
 
 	TypeHosted RepoType = "hosted"
 	TypeProxy  RepoType = "proxy"
@@ -69,6 +71,7 @@ var AllFormats = []RepoFormat{
 	FormatCRAN,
 	FormatAlpine,
 	FormatHuggingFace,
+	FormatPub,
 }
 
 // Valid reports whether the server serves format f.

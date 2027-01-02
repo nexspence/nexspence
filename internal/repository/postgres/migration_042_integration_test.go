@@ -16,6 +16,10 @@ import (
 // from — without credentials — and its down step takes the column and the key
 // away again. It runs against a database of its own, so the shared one keeps
 // its schema.
+//
+// It migrates up to its own version and no further: a migration that comes
+// after it would otherwise be the one the "down" rolls back, and this test
+// would be checking the wrong migration's effect.
 func TestMigration042_LegacySourceRemote(t *testing.T) {
 	shared := pgtest.Pool(t)
 	ctx := context.Background()
@@ -28,7 +32,7 @@ func TestMigration042_LegacySourceRemote(t *testing.T) {
 	t.Cleanup(func() { _, _ = shared.Exec(context.Background(), `DROP DATABASE IF EXISTS migration_042 WITH (FORCE)`) })
 	cc := shared.Config().ConnConfig
 	dsn := fmt.Sprintf("postgres://%s:%s@%s:%d/migration_042?sslmode=disable", cc.User, cc.Password, cc.Host, cc.Port)
-	if err := appdb.Migrate(dsn, "up"); err != nil {
+	if err := appdb.MigrateUpTo(dsn, 42); err != nil {
 		t.Fatalf("migrate up: %v", err)
 	}
 	pool, err := appdb.Connect(ctx, dsn)
@@ -85,7 +89,7 @@ func TestMigration042_LegacySourceRemote(t *testing.T) {
 		t.Error("down left legacy_source_remote")
 	}
 
-	if err := appdb.Migrate(dsn, "up"); err != nil {
+	if err := appdb.MigrateUpTo(dsn, 42); err != nil {
 		t.Fatalf("migrate up again: %v", err)
 	}
 	if !hasColumn() {
