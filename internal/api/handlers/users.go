@@ -5,18 +5,27 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/nexspence-oss/nexspence/internal/auth/loginguard"
 	"github.com/nexspence-oss/nexspence/internal/domain"
 	"github.com/nexspence-oss/nexspence/internal/service"
 )
 
 // UserHandler handles user management endpoints (Nexus-compatible).
 type UserHandler struct {
-	svc *service.UserService
+	svc   *service.UserService
+	guard *loginguard.Guard
 }
 
 // NewUserHandler constructs a UserHandler backed by the given user service.
 func NewUserHandler(svc *service.UserService) *UserHandler {
 	return &UserHandler{svc: svc}
+}
+
+// WithLoginGuard attaches the failed-login throttle, so that setting a new
+// password lifts it. A nil guard disables this.
+func (h *UserHandler) WithLoginGuard(g *loginguard.Guard) *UserHandler {
+	h.guard = g
+	return h
 }
 
 // List handles GET /service/rest/v1/security/users
@@ -185,6 +194,10 @@ func (h *UserHandler) ChangePassword(c *gin.Context) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "cannot change another user's password"})
 		return
 	}
+
+	// The failures counted so far were against the old password. Without this a
+	// reset leaves the account refused, and the new password looks wrong too.
+	h.guard.RecordSuccess(c.Request.Context(), username)
 
 	c.Status(http.StatusNoContent)
 }

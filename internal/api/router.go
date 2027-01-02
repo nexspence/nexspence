@@ -392,7 +392,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, log 
 	// ── Handlers ──────────────────────────────────────────────
 	authH := handlers.NewAuthHandler(userSvc, log).WithConfig(*cfg).WithLoginGuard(loginGuard)
 	repoH := handlers.NewRepositoryHandler(repoSvc, rbacSvc)
-	userH := handlers.NewUserHandler(userSvc)
+	userH := handlers.NewUserHandler(userSvc).WithLoginGuard(loginGuard)
 	blobH := handlers.NewBlobStoreHandler(blobRepo).WithUsageDeps(repoRepo, assetRepo).WithRegistry(blobRegistry).WithGC(gcSvc)
 	componentH := handlers.NewComponentHandler(componentRepo, assetRepo, repoRepo, cfg.HTTP.BaseURL).WithRBAC(rbacSvc)
 	// The same Deps the format handlers get: a browse delete removes the same
