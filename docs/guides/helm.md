@@ -163,12 +163,17 @@ The group's `index.yaml` is the union of its members' catalogs:
 - entries are merged per chart name and version;
 - when the same name and version exist in two members, the first member wins
   — hosted before proxy, the same first-match rule the other formats use;
-- download URLs are re-rooted at the group, so `helm pull` stays on the group
-  URL and the tarball is served through the group rather than through the
-  member it came from.
+- download URLs are relative to the repository, so they resolve against the
+  group URL: `helm pull` stays on the group URL and the tarball is served
+  through the group rather than through the member it came from.
 
-A chart that exists only in the proxy is listed by the group as soon as the
-proxy has fetched the upstream index.
+The proxy members' part of the index is built in the background, not per
+request: the first request for the group waits for it, and from then on it is
+rebuilt as often as the proxy members refresh their upstream indexes (section
+8). To keep a chart published upstream appearing in the group within about
+that window, proxies in a group revalidate their index up to a quarter of the
+window early. Hosted members are read on every request, so an uploaded chart
+appears at once.
 
 ## 8. The proxy
 
@@ -179,10 +184,13 @@ helm repo update
 helm search repo upstream
 ```
 
-The proxy reads the upstream `index.yaml`, caches it for the configured time
-(`helm.index_cache_ttl`), and rewrites the chart URLs so the tarball is
-fetched through the instance and cached there too. A chart that is not yet in
-the cached index is resolved on the download path.
+The proxy stores the upstream `index.yaml` in the repository — it shows up in
+the repository's browse view as the component `index.yaml` — and revalidates
+it once it is older than the repository's `metadata_max_age` (default 10
+minutes; `helm.index_cache_ttl`, when set, replaces that default for Helm
+proxies). While upstream is down the stored copy is served. The chart URLs are
+rewritten so the tarball is fetched through the instance and cached there too.
+A chart that is not yet in the stored index is resolved on the download path.
 
 Proxy repositories are read-only: a `PUT` answers `405 Method Not Allowed`.
 
@@ -207,6 +215,7 @@ authentication, and grant read access through roles — see
 | `failed to fetch http://<wrong-host>/… : 404` | `index.yaml` carries URLs minted from `http.base_url`, which does not match your address | Set `http.base_url` to the address clients use |
 | `401 Unauthorized` on `helm pull` | The repository needs credentials and the client has none | Add `--username` / `--password` to `helm repo add` |
 | `helm repo add` succeeds but `helm search repo` is empty | The index was cached before the chart was published | `helm repo update` |
+| A chart just published upstream is missing from a proxy or group | The proxy revalidates its stored upstream index once it is older than `metadata_max_age` (default 10 minutes, or `helm.index_cache_ttl` when set) | Wait out the window, or lower `metadata_max_age` on that proxy |
 | `405 Method Not Allowed` on upload | The repository is a proxy | Push to the hosted repository |
 | `helm install` fails with a connection error | There is no cluster to talk to | `helm template` renders the same manifests without one |
 | Helm refuses the connection | The registry is plain HTTP | Add `--plain-http` to `registry login`, `push` and `pull` |

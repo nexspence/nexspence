@@ -122,7 +122,7 @@ func TestHelm_IndexYaml_Empty(t *testing.T) {
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusOK, w.Code)
-	assert.Contains(t, w.Body.String(), "apiVersion: v1")
+	assert.Contains(t, w.Body.String(), `"apiVersion":"v1"`)
 }
 
 func TestHelm_IndexYaml_ListsChart(t *testing.T) {
@@ -195,7 +195,7 @@ generated: "2024-01-01T00:00:00Z"
 
 	assert.Equal(t, http.StatusOK, w.Code)
 	body := w.Body.String()
-	assert.Contains(t, body, "/repository/helm-proxy/nginx-15.0.0.tgz",
+	assert.Contains(t, body, `"urls":["nginx-15.0.0.tgz"]`,
 		"chart URL should be rewritten to local proxy")
 	assert.NotContains(t, body, upstream.URL,
 		"upstream URL must not appear in rewritten index")

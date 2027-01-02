@@ -82,9 +82,10 @@ type apiEntry struct {
 	fetched time.Time
 }
 
-// ageCache memoizes publish times per repository, gem and version (immutable
-// once known), and JSON API answers and gems found to carry no dates at all
-// per repository and gem (for the metadata TTL).
+// ageCache memoizes publish times per repository, remote, gem and version
+// (immutable once known), and JSON API answers and gems found to carry no
+// dates at all per repository, remote and gem (for the metadata TTL). The
+// remote is in every key: another remote_url may be another registry (#887).
 type ageCache struct {
 	mu      sync.Mutex
 	times   map[string]time.Time
@@ -152,10 +153,11 @@ type apiVersion struct {
 }
 
 // apiTimes returns the publish times the upstream JSON API gives for a gem,
-// keyed as /info names them ("1.0.0", "1.0.0-java"). An upstream without the
-// API, or an unusable answer, yields none.
+// keyed as /info names them ("1.0.0", "1.0.0-java"), cached per repository
+// and remote (#887). An upstream without the API, or an unusable answer,
+// yields none.
 func (h *Handler) apiTimes(ctx context.Context, repo *domain.Repository, gem string) map[string]time.Time {
-	key := repo.Name + "\x00" + gem
+	key := repo.Name + "\x00" + domain.ProxyRemote(repo) + "\x00" + gem
 	h.age.mu.Lock()
 	if e, ok := h.age.api[key]; ok && time.Since(e.fetched) < repoproxy.MetadataMaxAge(repo) {
 		h.age.mu.Unlock()
@@ -242,7 +244,9 @@ func (h *Handler) rememberTime(key string, t time.Time) {
 // first (a read that does not count a download), upstream when the cached
 // copy does not date version — it may predate the version.
 func (h *Handler) gemDatesFor(ctx context.Context, repo *domain.Repository, gem, version string) (gemDates, error) {
-	if asset, err := h.deps.Assets.GetByPath(ctx, repo.Name, "/info/"+gem); err == nil && asset != nil {
+	// An info file fetched from a previous remote_url holds another
+	// registry's versions (#887).
+	if asset, err := h.deps.Assets.GetByPath(ctx, repo.Name, "/info/"+gem); err == nil && asset != nil && !repoproxy.FromPreviousRemote(repo, asset) {
 		if body := base.ReadCachedBlob(ctx, h.deps, asset, maxInfoBytes); body != nil {
 			if g := parseInfoDates(body); !g.times[version].IsZero() {
 				return g, nil
@@ -264,7 +268,7 @@ func (h *Handler) gemDatesFor(ctx context.Context, repo *domain.Repository, gem,
 // written.
 func (h *Handler) versionAgeAllowed(c *gin.Context, repo *domain.Repository, gem, version string, minAge time.Duration) bool {
 	ctx := c.Request.Context()
-	gemKey := repo.Name + "\x00" + gem
+	gemKey := repo.Name + "\x00" + domain.ProxyRemote(repo) + "\x00" + gem
 	key := gemKey + "\x00" + version
 	h.age.mu.Lock()
 	t, known := h.age.times[key]

@@ -162,7 +162,9 @@ func (h *Handler) tarballAgeAllowed(c *gin.Context, repo *domain.Repository, pkg
 // fetch metadata before tarballs, so the cache is fresh within the metadata
 // TTL), the upstream document otherwise.
 func (h *Handler) packumentTimesFor(ctx context.Context, repo *domain.Repository, pkg string) map[string]time.Time {
-	if asset, err := h.deps.Assets.GetByPath(ctx, repo.Name, "/"+pkg); err == nil && asset != nil {
+	// A packument fetched from a previous remote_url holds another
+	// registry's history (#887).
+	if asset, err := h.deps.Assets.GetByPath(ctx, repo.Name, "/"+pkg); err == nil && asset != nil && !repoproxy.FromPreviousRemote(repo, asset) {
 		if body := base.ReadCachedBlob(ctx, h.deps, asset, maxPackumentBytes); body != nil {
 			if times := PackumentPublishTimes(body); len(times) > 0 {
 				return times

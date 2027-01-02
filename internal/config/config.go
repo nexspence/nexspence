@@ -643,16 +643,12 @@ type DockerConfig struct {
 
 // HelmConfig holds Helm-specific settings.
 type HelmConfig struct {
-	// IndexCacheTTL is how long a Helm proxy reuses an upstream index.yaml it
-	// already fetched when resolving where a chart tarball comes from. Every
-	// uncached .tgz needs that lookup, so without it the first pull through a
-	// group costs one index download per proxy member — and an index like
-	// Bitnami's is tens of megabytes. A published chart version never changes
-	// its URL, so the window only delays charts published upstream within it.
-	// 0 disables the cache and fetches the index per request.
-	//
-	// The index served to clients at /index.yaml is never cached: the catalog a
-	// client searches must not lag behind upstream.
+	// IndexCacheTTL, when set, replaces the default metadata_max_age (10
+	// minutes) of Helm proxy repositories: how long a proxy's stored copy of
+	// its upstream index.yaml is used before it is revalidated, and so how
+	// often a group's index is rebuilt from its members. A repository's own
+	// metadata_max_age still wins. Other formats are not affected. 0 leaves
+	// the default as it is.
 	IndexCacheTTL time.Duration `mapstructure:"index_cache_ttl"`
 }
 
@@ -780,7 +776,9 @@ func Load(path string) (*Config, error) {
 	v.SetDefault("docker.subdomain_connector.enabled", false)
 	v.SetDefault("docker.subdomain_connector.base_domain", "")
 	v.SetDefault("docker.max_upload_bytes", int64(10<<30)) // 10 GiB
-	v.SetDefault("helm.index_cache_ttl", "5m")
+	// Zero means unset; the default keeps the key reachable from the
+	// environment (same viper caveat as database.dsn above).
+	v.SetDefault("helm.index_cache_ttl", "0s")
 	// The same viper gap as the database.dsn block above: without a default the
 	// key is unreachable from NEXSPENCE_TERRAFORM_SIGNING_KEY when no config
 	// file is present.

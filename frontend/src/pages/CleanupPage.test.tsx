@@ -325,7 +325,7 @@ describe('CleanupPage', () => {
     await user.click(screen.getByRole('button', { name: /Next/ }))
     await screen.findByText('Step 2 of 3')
     // Scope section appears
-    expect(await screen.findByText('Target repository')).toBeInTheDocument()
+    expect(await screen.findByText('Target repositories')).toBeInTheDocument()
   })
 
   /* ── Edit modal ── */
@@ -462,8 +462,32 @@ describe('CleanupPage', () => {
     const repoTrigger = within(modal).getAllByText('maven-hosted')[0]
     await user.click(repoTrigger)
     await user.click(await screen.findByText('maven-two'))
+    // one path cannot be browsed across two repositories
+    expect(screen.getByRole('button', { name: 'Browse…' })).toBeDisabled()
     await user.click(screen.getByRole('button', { name: /Save changes/ }))
     await waitFor(() => expect(put).toBeTruthy())
+    expect((put! as { scope: unknown }).scope).toEqual({
+      repositoryNames: ['maven-hosted', 'maven-two'],
+      pathPrefix: '/releases/',
+    })
+  })
+
+  it('lists every target on the card and pre-selects them when editing', async () => {
+    server.use(
+      http.get('/service/rest/v1/cleanup-policies', () =>
+        HttpResponse.json([{
+          id: 'cp-9', name: 'multi', format: '*', criteria: {}, enabled: true, dryRun: false,
+          scope: { repositoryNames: ['repo-one', 'repo-two'] },
+        }]),
+      ),
+    )
+    renderWithProviders(<CleanupPage />)
+    expect(await screen.findByText('repo-one, repo-two')).toBeInTheDocument()
+    fireEvent.click(screen.getByTitle('Edit'))
+    await screen.findByText('Edit Policy')
+    const modal = document.querySelector('.holo-modal') as HTMLElement
+    expect(within(modal).getByText('repo-one')).toBeInTheDocument()
+    expect(within(modal).getByText('repo-two')).toBeInTheDocument()
   })
 
   it('filters and hovers paths in the path browser', async () => {

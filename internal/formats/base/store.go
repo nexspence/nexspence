@@ -296,6 +296,9 @@ func RegisterStoredBlob(ctx context.Context, d formats.Deps, repo *domain.Reposi
 		SHA256:       sha256sum,
 		SHA1:         sha1sum,
 		MD5:          md5sum,
+		// The remote this copy came from: the one the request read the
+		// repository with, even if remote_url changes while it is stored.
+		SourceRemote: domain.ProxyRemote(repo),
 	}
 	if uid := requestctx.UserID(ctx); uid != "" {
 		asset.UploaderID = uid

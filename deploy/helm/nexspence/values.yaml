@@ -138,10 +138,10 @@ config:
       #     docker-hub-proxy.example.com: dockerhub-proxy
       aliases: {}
   helm:
-    # -- How long a Helm proxy reuses an upstream index.yaml when resolving where
-    # an uncached chart tarball comes from. Empty keeps the server default (5m);
-    # "0s" fetches the index per lookup, at the cost of one download per chart
-    # pull per proxy member. The index served to clients is never cached.
+    # -- Replaces the default metadata_max_age (10m) of Helm proxy
+    # repositories: how long a proxy's stored upstream index.yaml is used
+    # before it is revalidated, and so how often a group's index is rebuilt. A
+    # repository's own metadata_max_age still wins. Empty keeps the default.
     indexCacheTTL: ""
   # -- Automatic promotion on publish, for promotion rules with
   # "Promote automatically on publish" on. Durations are Go durations.

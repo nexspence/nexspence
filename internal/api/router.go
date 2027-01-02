@@ -360,9 +360,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, log 
 		// only bound on a staged blob upload (issue #208).
 		MaxUploadBytes:            cfg.Docker.MaxUploadBytes,
 		MaxRewrittenMetadataBytes: cfg.Proxy.MaxRewrittenMetadataBytes,
-		// A Helm proxy looks the origin of every uncached chart up in the
-		// upstream index; this is how long a fetched index answers that.
-		HelmIndexCacheTTL: cfg.Helm.IndexCacheTTL,
+		HelmIndexCacheTTL:         cfg.Helm.IndexCacheTTL,
 	}
 	formatRegistry := map[string]formats.FormatHandler{
 		"raw":         raw.New(formatDeps),
@@ -394,7 +392,7 @@ func NewRouter(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, log 
 	// ── Handlers ──────────────────────────────────────────────
 	authH := handlers.NewAuthHandler(userSvc, log).WithConfig(*cfg).WithLoginGuard(loginGuard)
 	repoH := handlers.NewRepositoryHandler(repoSvc, rbacSvc)
-	userH := handlers.NewUserHandler(userSvc)
+	userH := handlers.NewUserHandler(userSvc).WithLoginGuard(loginGuard)
 	blobH := handlers.NewBlobStoreHandler(blobRepo).WithUsageDeps(repoRepo, assetRepo).WithRegistry(blobRegistry).WithGC(gcSvc)
 	componentH := handlers.NewComponentHandler(componentRepo, assetRepo, repoRepo, cfg.HTTP.BaseURL).WithRBAC(rbacSvc)
 	// The same Deps the format handlers get: a browse delete removes the same

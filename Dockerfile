@@ -33,7 +33,7 @@ COPY frontend/ .
 RUN npm run build
 
 # ── Final image ───────────────────────────────────────────────
-FROM alpine:3.24
+FROM alpine:3.25
 
 RUN apk add --no-cache ca-certificates tzdata wget
 

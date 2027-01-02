@@ -12,8 +12,33 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/nexspence-oss/nexspence/internal/domain"
+	"github.com/nexspence-oss/nexspence/internal/formats/base"
 	"github.com/nexspence-oss/nexspence/internal/formats/repoproxy"
 )
+
+// tagManifestFresh reports whether a cached manifest of a tag is served
+// without asking upstream. One fetched from a previous remote_url is never
+// fresh (#887).
+func tagManifestFresh(repo *domain.Repository, cached *domain.Asset, accept string) bool {
+	return prefersCachedManifest(accept, cached.ContentType) &&
+		time.Since(cached.LastModified) <= repoproxy.MetadataMaxAge(repo) &&
+		!repoproxy.FromPreviousRemote(repo, cached)
+}
+
+// tagManifestConfirmed reports whether resp confirms the cached manifest of a
+// tag. A 304 for one revalidated without a condition confirms nothing (#887).
+func tagManifestConfirmed(repo *domain.Repository, cached *domain.Asset, resp *http.Response, compatible bool) bool {
+	return resp.StatusCode == http.StatusNotModified && compatible && !repoproxy.UnconditionalRevalidation(repo, cached)
+}
+
+// tagManifestRevalidatable reports whether a cached manifest of a tag is
+// revalidated with a conditional request rather than fetched in full. One the
+// previous remote_url served, or one whose source is not recorded, is not
+// (see repoproxy.UnconditionalRevalidation, #887).
+func tagManifestRevalidatable(repo *domain.Repository, cached *domain.Asset, accept string) bool {
+	return prefersCachedManifest(accept, cached.ContentType) && !cached.LastModified.IsZero() &&
+		!repoproxy.UnconditionalRevalidation(repo, cached)
+}
 
 // A tag caches the last negotiated representation, not every possible Accept
 // string. An incompatible request goes upstream with its own Accept; every
@@ -61,13 +86,13 @@ func (h *Handler) proxyManifest(c *gin.Context, repo *domain.Repository, image, 
 		dockerError(c, http.StatusNotAcceptable, "MANIFEST_UNKNOWN", "manifest media type is not acceptable")
 		return nil
 	}
-	if compatible && (strings.Contains(ref, ":") || (prefersCachedManifest(manifestAccept(c), cached.ContentType) && time.Since(cached.LastModified) <= repoproxy.MetadataMaxAge(repo))) {
+	if compatible && (strings.Contains(ref, ":") || tagManifestFresh(repo, cached, manifestAccept(c))) {
 		h.respondManifest(c, repo, image, ref, cached, body)
 		return nil
 	}
 	hdr := http.Header{}
 	hdr.Set("Accept", manifestAccept(c))
-	if compatible && prefersCachedManifest(manifestAccept(c), cached.ContentType) && !cached.LastModified.IsZero() {
+	if compatible && tagManifestRevalidatable(repo, cached, manifestAccept(c)) {
 		hdr.Set("If-Modified-Since", cached.LastModified.UTC().Format(http.TimeFormat))
 	}
 	// The upstream may know this image under another name — a Docker Hub
@@ -84,7 +109,7 @@ func (h *Handler) proxyManifest(c *gin.Context, repo *domain.Repository, image, 
 		return fmt.Errorf("fetch manifest: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode == http.StatusNotModified && compatible {
+	if tagManifestConfirmed(repo, cached, resp, compatible) {
 		if err := h.withManifestLock(ctx, repo, image, ref, func(ctx context.Context) error {
 			current, err := h.deps.Assets.GetByPath(ctx, repo.Name, manifestPath(image, ref))
 			if err != nil {
@@ -116,6 +141,30 @@ func (h *Handler) loadCachedManifestForProxy(ctx context.Context, repo *domain.R
 	}
 	_, repairErr := h.persistManifest(ctx, repo, image, ref, cached.ContentType, body, cached)
 	return cached, body, repairErr, nil
+}
+
+// dropPreviousRemoteTag untags image:ref when the tag is still the one a
+// previous remote_url served, as a DELETE by tag does: the manifest stays
+// reachable by digest, and its bytes stay with the digest object that shares
+// them (base.DeleteArtifact counts references).
+func (h *Handler) dropPreviousRemoteTag(ctx context.Context, repo *domain.Repository, image, ref string, cached *domain.Asset) {
+	ctx = context.WithoutCancel(ctx)
+	fp := manifestPath(image, ref)
+	err := h.withManifestLock(ctx, repo, image, ref, func(ctx context.Context) error {
+		current, err := h.deps.Assets.GetByPath(ctx, repo.Name, fp)
+		if err != nil || current == nil || current.ID != cached.ID || !current.LastModified.Equal(cached.LastModified) {
+			// Gone, or refilled meanwhile: nothing of the previous remote's to drop.
+			return nil //nolint:nilerr // a tag that cannot be read is not dropped
+		}
+		return base.DeleteArtifact(ctx, h.deps, repo.Name, fp)
+	})
+	if err != nil {
+		repoproxy.DispatchProxyError(h.deps, repo.Name, fp, "/v2/"+image+"/manifests/"+ref, fmt.Errorf("drop the previous remote's tag: %w", err))
+		return
+	}
+	// The tag's component is what tags/list reads: left behind, it would list a
+	// tag that answers 404.
+	_ = h.deps.Components.DeleteOrphans(ctx, repo.Name)
 }
 
 func (h *Handler) withManifestLock(ctx context.Context, repo *domain.Repository, image, ref string, fn func(context.Context) error) error {
@@ -252,8 +301,23 @@ func (h *Handler) respondManifest(c *gin.Context, repo *domain.Repository, image
 }
 
 func (h *Handler) manifestUpstreamStatus(c *gin.Context, repo *domain.Repository, image, ref string, resp *http.Response, cached *domain.Asset, body *manifestBody, compatible bool) error {
+	// A tag the previous remote_url served is kept through an upstream
+	// failure, not through a miss: the current remote does not serve it. When
+	// the current remote does not have it at all the tag is dropped, so a later
+	// failure does not bring it back (#887).
+	if compatible && repoproxy.FromPreviousRemote(repo, cached) && repoproxy.RemoteLacksDocument(resp.StatusCode) {
+		compatible = false
+		if repoproxy.MissDropsCopy(resp.StatusCode) {
+			h.dropPreviousRemoteTag(c.Request.Context(), repo, image, ref, cached)
+		}
+	}
 	if compatible {
-		repoproxy.DispatchProxyError(h.deps, repo.Name, manifestPath(image, ref), "/v2/"+image+"/manifests/"+ref, fmt.Errorf("manifest upstream status %d", resp.StatusCode))
+		// A 304 here answered a request sent without a condition: it confirms
+		// nothing, and an upstream that answers so does it every time, so it
+		// is no proxy error.
+		if resp.StatusCode != http.StatusNotModified {
+			repoproxy.DispatchProxyError(h.deps, repo.Name, manifestPath(image, ref), "/v2/"+image+"/manifests/"+ref, fmt.Errorf("manifest upstream status %d", resp.StatusCode))
+		}
 		h.respondManifest(c, repo, image, ref, cached, body)
 		return nil
 	}

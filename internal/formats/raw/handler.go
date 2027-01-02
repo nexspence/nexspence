@@ -48,7 +48,7 @@ func (h *Handler) ServeHTTP(c *gin.Context) {
 			// they get the same layer a hosted asset gets: a document that
 			// can run scripts downloads instead of rendering. The type is
 			// known here — it comes from the path's extension.
-			setDownloadDisposition(c, ct, filePath)
+			setDownloadDisposition(c, repo, ct, filePath)
 			// Raw repositories have no metadata/index concept — treat all paths as
 			// immutable cached content (maxAge 0), preserving prior behavior.
 			//
@@ -84,7 +84,7 @@ func (h *Handler) ServeHTTP(c *gin.Context) {
 		if contentType == "" {
 			contentType = "application/octet-stream"
 		}
-		setDownloadDisposition(c, contentType, filePath)
+		setDownloadDisposition(c, repo, contentType, filePath)
 		if c.Request.Method == http.MethodHead {
 			c.Header("Content-Type", contentType)
 			c.Header("Content-Length", fmt.Sprintf("%d", asset.SizeBytes))
@@ -196,8 +196,12 @@ func normPath(p string) string {
 // instead of rendering same-origin: served as-is it would execute in the UI's
 // origin, where the JWT in localStorage lives (the CSP on /repository/ blocks
 // that structurally; Content-Disposition is the second, per-asset layer).
+// A repository set to serve inline drops this layer and relies on the CSP.
 // Safe types keep their existing behavior.
-func setDownloadDisposition(c *gin.Context, contentType, filePath string) {
+func setDownloadDisposition(c *gin.Context, repo *domain.Repository, contentType, filePath string) {
+	if domain.RepoServesInline(repo) {
+		return
+	}
 	ct, _, _ := mime.ParseMediaType(contentType)
 	switch ct {
 	case "text/html", "application/xhtml+xml", "image/svg+xml":
