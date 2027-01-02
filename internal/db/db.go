@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"embed"
 	"fmt"
 	"math"
@@ -122,18 +123,11 @@ func dsnHasParam(dsn, key string) bool {
 
 // Migrate runs goose migrations in the given direction ("up", "down", "status").
 func Migrate(dsn, direction string) error {
-	// stdlib.OpenDB expects a pgx.ConnConfig, not pgxpool.Config
-	poolCfg, err := pgxpool.ParseConfig(dsn)
+	db, err := openForMigrations(dsn)
 	if err != nil {
-		return fmt.Errorf("parse DSN: %w", err)
-	}
-	db := stdlib.OpenDB(*poolCfg.ConnConfig)
-	defer func() { _ = db.Close() }()
-
-	goose.SetBaseFS(migrationsFS)
-	if err := goose.SetDialect("postgres"); err != nil {
 		return err
 	}
+	defer func() { _ = db.Close() }()
 
 	switch direction {
 	case "up":
@@ -145,4 +139,39 @@ func Migrate(dsn, direction string) error {
 	default:
 		return fmt.Errorf("unknown migration direction: %s (use up|down|status)", direction)
 	}
+}
+
+// MigrateUpTo runs the migrations up to and including the given version, and
+// stops there.
+//
+// "up" applies every migration and "down" rolls back only the newest one, so
+// neither can address a particular migration: a test that checks what one
+// migration does has to know which version it is, and the next migration
+// would otherwise be rolled back in its place.
+func MigrateUpTo(dsn string, version int64) error {
+	db, err := openForMigrations(dsn)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+
+	return goose.UpTo(db, "migrations", version)
+}
+
+// openForMigrations opens the database and points goose at the embedded
+// migrations.
+func openForMigrations(dsn string) (*sql.DB, error) {
+	// stdlib.OpenDB expects a pgx.ConnConfig, not pgxpool.Config
+	poolCfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return nil, fmt.Errorf("parse DSN: %w", err)
+	}
+	db := stdlib.OpenDB(*poolCfg.ConnConfig)
+
+	goose.SetBaseFS(migrationsFS)
+	if err := goose.SetDialect("postgres"); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return db, nil
 }
