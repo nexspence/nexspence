@@ -202,8 +202,8 @@ func TestHelm_AgePolicy_IndexOmitsYoungVersions(t *testing.T) {
 	// The rest of each entry survives the filter.
 	body := w.Body.String()
 	assert.Contains(t, body, "image: docker.io/bitnami/redis:20.0.0-debian-12-r0")
-	assert.Contains(t, body, "digest: 0123456789abcdef")
-	assert.Contains(t, body, "- redis-20.0.0.tgz")
+	assert.Contains(t, body, `"digest":"0123456789abcdef`)
+	assert.Contains(t, body, `"urls":["redis-20.0.0.tgz"]`)
 }
 
 func TestHelm_AgePolicy_YoungArchiveIsRefused(t *testing.T) {
@@ -279,13 +279,6 @@ func TestHelm_AgePolicy_UpstreamDownWithoutTableIsBadGateway(t *testing.T) {
 	a.up.down.Store(true)
 	w := a.get("/redis-20.0.0.tgz")
 	assert.Equal(t, http.StatusBadGateway, w.Code, w.Body.String())
-}
-
-// Without the index cache (helm.index_cache_ttl 0) the gate fetches the index.
-func TestHelm_AgePolicy_NoIndexCache(t *testing.T) {
-	a := newAgedHelm(t, redisCharts(), weekSecs, 0, false)
-	assert.Equal(t, http.StatusForbidden, a.get("/redis-20.1.0.tgz").Code)
-	assert.Equal(t, http.StatusOK, a.get("/redis-20.0.0.tgz").Code)
 }
 
 // A group asks its members with GroupMemberKey set, which maps an upstream

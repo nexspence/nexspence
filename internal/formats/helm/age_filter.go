@@ -11,10 +11,10 @@ package helm
 // index half; a chart left with no version disappears from entries.
 //
 // The download gate reads dates from the same per-repository table that
-// resolves chart origins (helm.index_cache_ttl, see indexcache.go), so it
-// costs no index fetch beyond the one the origin lookup already makes. While
-// upstream is unreachable the last table fetched successfully still dates a
-// chart: publish times never change.
+// resolves chart origins (see indexcache.go), so it costs no index fetch
+// beyond the one the origin lookup already makes. While upstream is
+// unreachable the table of the stored copy still dates a chart: publish times
+// never change.
 //
 // Hybrid failure mode, as for npm and PyPI, per chart: an undated version of
 // a chart whose other versions are dated is hidden and refused (its age is
@@ -120,7 +120,7 @@ func (h *Handler) chartAgeAllowed(c *gin.Context, repo *domain.Repository, reqPa
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return false
 	}
-	table, err := h.chartTable(c.Request.Context(), repo, remoteBase, true)
+	table, err := h.chartURLs(c.Request.Context(), repo, remoteBase)
 	if err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
 		return false

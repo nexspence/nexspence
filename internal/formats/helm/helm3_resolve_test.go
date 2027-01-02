@@ -22,7 +22,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 
+	"github.com/nexspence-oss/nexspence/internal/domain"
 	"github.com/nexspence-oss/nexspence/internal/formats"
+	"github.com/nexspence-oss/nexspence/internal/formats/group"
 	"github.com/nexspence-oss/nexspence/internal/formats/helm"
 	"github.com/nexspence-oss/nexspence/internal/testutil"
 )
@@ -99,33 +101,44 @@ func TestHelm_ProxyChartURL_SameUnderBothHelm3Resolutions(t *testing.T) {
 	assert.Equal(t, "nested-chart-bytes", w.Body.String())
 }
 
-// A repository-relative member entry resolves against the group URL as is.
-func TestHelm_MergeGroupIndex_KeepsRepoRelativeURLs(t *testing.T) {
-	h := helm.New(formats.Deps{})
-	member := []byte(`
-apiVersion: v1
-entries:
-  widget:
-    - name: widget
-      version: 1.2.3
-      urls:
-        - charts/widget-1.2.3.tgz
-`)
-	body, _, err := h.MergeGroupIndex("helm", "/index.yaml", []formats.GroupIndexPart{
-		{Member: "helm-remote", Body: member},
-	})
-	require.NoError(t, err)
+// A repository-relative member entry resolves against the group URL as is,
+// under both Helm 3 strategies.
+func TestHelm_GroupChartURL_SameUnderBothHelm3Resolutions(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/index.yaml" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte("apiVersion: v1\nentries:\n  widget:\n    - name: widget\n      version: 1.2.3\n      urls:\n        - charts/widget-1.2.3.tgz\n"))
+	}))
+	t.Cleanup(upstream.Close)
 
-	var doc struct {
-		Entries map[string][]struct {
-			URLs []string `yaml:"urls"`
-		} `yaml:"entries"`
+	proxy := &domain.Repository{ID: "helm-remote", Name: "helm-remote", Format: "helm", Type: domain.TypeProxy, Online: true,
+		ProxyConfig: map[string]any{"remote_url": upstream.URL}}
+	grp := &domain.Repository{ID: "repo-helm", Name: "helm", Format: "helm", Type: domain.TypeGroup, Online: true,
+		FormatConfig: map[string]any{"member_names": []interface{}{"helm-remote"}}}
+	repos := testutil.NewRepoRepo(proxy, grp)
+	d := formats.Deps{
+		Repos:      repos,
+		Blobs:      testutil.NewBlobStoreRepo(),
+		Components: testutil.NewComponentRepo(),
+		Assets:     testutil.NewAssetRepo(),
+		BlobStore:  testutil.NewBlobStore(),
 	}
-	require.NoError(t, yaml.Unmarshal(body, &doc))
-	require.Len(t, doc.Entries["widget"], 1)
-	entry := doc.Entries["widget"][0].URLs[0]
-	assert.Equal(t, "charts/widget-1.2.3.tgz", entry)
+	h := helm.New(d)
+	t.Cleanup(h.Close)
+	g := group.New(d, map[string]formats.FormatHandler{"helm": h})
+	r := gin.New()
+	r.Any("/repository/:repoName/*path", func(c *gin.Context) {
+		if c.Param("repoName") == "helm" {
+			g.ServeHTTP(c)
+			return
+		}
+		h.ServeHTTP(c)
+	})
 
+	entry := onlyChartURL(t, r, "helm")
+	assert.Equal(t, "charts/widget-1.2.3.tgz", entry)
 	reference, joined := helm3Resolutions(t, "/repository/helm", entry)
 	assert.Equal(t, "/repository/helm/charts/widget-1.2.3.tgz", reference)
 	assert.Equal(t, reference, joined)
