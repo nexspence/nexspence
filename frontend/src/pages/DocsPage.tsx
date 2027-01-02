@@ -989,7 +989,7 @@ function GuideCleanupPolicies() {
       />
       <hr className={styles.divider} />
       <Step num={5} title="Attach the policy to a repository"
-        text="On the Repositories page, click the gear icon on a repository card. Check your policy in the Cleanup Policy checklist and save. Multiple policies can be attached to one repository."
+        text="On the Repositories page, click the gear icon on a repository card. Check your policy in the Cleanup Policy checklist and save. Multiple policies can be attached to one repository. Alternatively, pick one or more Target repositories in the Scope section of the policy itself; a policy with targets runs on those instead."
         screenshot={{ src: '/docs/screenshots/repo-attach-cleanup.png', alt: 'Repository settings panel with Cleanup Policy dropdown' }}
       />
       <hr className={styles.divider} />
