@@ -246,6 +246,25 @@ func RepoAllowsRedeployLatest(r *Repository) bool {
 	return v
 }
 
+// ContentDispositionKey is the formatConfig key deciding how a hosted or proxy
+// raw repository serves documents that can run scripts (HTML, XHTML, SVG).
+const ContentDispositionKey = "content_disposition"
+
+// Values of ContentDispositionKey. An absent key means attachment.
+const (
+	ContentDispositionAttachment = "attachment"
+	ContentDispositionInline     = "inline"
+)
+
+// RepoServesInline reports whether r renders HTML, XHTML and SVG in the browser.
+func RepoServesInline(r *Repository) bool {
+	if r == nil || r.FormatConfig == nil {
+		return false
+	}
+	v, _ := r.FormatConfig[ContentDispositionKey].(string)
+	return v == ContentDispositionInline
+}
+
 // ── Webhook ──────────────────────────────────────────────────
 
 // WebhookEvent names a repository event that webhooks and the realtime feed may subscribe to.

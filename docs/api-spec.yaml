@@ -131,6 +131,7 @@ components:
           properties:
             write_policy: { type: string, enum: [allow, allow_once, deny], description: "Hosted only." }
             allow_redeploy_latest: { type: boolean, description: "Hosted docker/oci under allow_once." }
+            content_disposition: { type: string, enum: [attachment, inline], description: "Hosted and proxy raw only. How HTML, XHTML and SVG are served; default attachment." }
             member_names:
               type: array
               items: { type: string }
