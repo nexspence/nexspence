@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-// LegacySourceRemoteKey is the proxyConfig entry, written by migration 041,
+// LegacySourceRemoteKey is the proxyConfig entry, written by migration 042,
 // holding the remote_url a proxy had when stored copies began recording their
 // source (Asset.SourceRemote). Should remote_url change, a copy with no source
 // recorded counts as fetched from it. The server keeps it; a value a client
