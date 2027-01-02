@@ -569,9 +569,14 @@ func ServeGETWithOptions(c *gin.Context, d formats.Deps, repo *domain.Repository
 			rc, _, blobErr := cacheStore.Get(ctx, asset.BlobKey)
 			if blobErr == nil {
 				// Metadata freshness: a stale cached copy of mutable metadata is
-				// revalidated against upstream before serving. Immutable content
-				// (maxAge == 0) and HEAD probes always serve straight from cache.
-				if joined == nil && maxAge > 0 && c.Request.Method == http.MethodGet && time.Since(asset.LastModified) > maxAge {
+				// revalidated against upstream before a GET serves it. A copy
+				// fetched from a previous remote_url is fetched again in full
+				// whatever its age, for HEAD too: it describes another remote's
+				// document. Immutable content (maxAge == 0) always serves
+				// straight from cache.
+				if joined == nil && maxAge > 0 &&
+					((c.Request.Method == http.MethodGet && time.Since(asset.LastModified) > maxAge) ||
+						FromPreviousRemote(repo, asset)) {
 					return revalidateAndServe(c, d, repo, asset, repoRelativePath, upJoin, coords, defaultContentType, rc, opts)
 				}
 				serveCachedAsset(c, d, asset, rc, opts)
@@ -789,11 +794,20 @@ func tryFallbackUpstream(ctx context.Context, repo *domain.Repository, method, b
 }
 
 // revalidateAndServe is invoked when a cached metadata asset is older than its
-// TTL. It asks upstream for a fresh copy with a conditional request and:
+// TTL, or was fetched from a previous remote_url. It asks upstream for a fresh
+// copy with a conditional request and:
 //   - 304 Not Modified → refresh the asset's freshness timestamp, serve the cache;
 //   - 2xx             → replace the cached blob and serve the new copy;
 //   - upstream error / other status → serve the stale cache so clients (e.g.
 //     `apt update`) keep working, and record a proxy_error for the failure.
+//
+// A copy the previous remote_url served, or one whose source is not recorded,
+// is asked for unconditionally (see UnconditionalRevalidation), and a 304 to
+// that request confirms nothing. For a copy the previous remote_url served, a
+// status saying the current remote does not serve the document (see
+// RemoteLacksDocument) ends it: the request — and every request that waited
+// on this revalidation — is answered with that miss rather than the copy, and
+// a 404 or 410 drops the copy (#887).
 //
 // It takes ownership of rc (the open cache blob) and always closes it.
 func revalidateAndServe(c *gin.Context, d formats.Deps, repo *domain.Repository, asset *domain.Asset,
@@ -802,32 +816,12 @@ func revalidateAndServe(c *gin.Context, d formats.Deps, repo *domain.Repository,
 	ctx := context.WithoutCancel(c.Request.Context())
 	entry, release := cacheFills.acquire("revalidate:" + fillKey(c, repo.Name, repoRelativePath))
 	if release == nil {
-		select {
-		case <-entry.done:
-		case <-c.Request.Context().Done():
-			_ = rc.Close()
-			return c.Request.Context().Err()
-		}
-		// The owner just tried revalidation. Never revalidate again here,
-		// even when an upstream failure left the cached copy stale.
-		fresh, lookupErr := d.Assets.GetByPath(ctx, repo.Name, repoRelativePath)
-		if lookupErr == nil && fresh != nil {
-			store, storeErr := cacheFetchStore(ctx, d, fresh)
-			if storeErr == nil {
-				if body, _, getErr := store.Get(ctx, fresh.BlobKey); getErr == nil {
-					_ = rc.Close()
-					serveCachedAsset(c, d, fresh, body, opts)
-					return nil
-				}
-			}
-		}
-		serveCachedAsset(c, d, asset, rc, opts)
-		return nil
+		return serveAfterRevalidation(ctx, c, d, repo, asset, repoRelativePath, entry, rc, opts)
 	}
 	defer release()
 	// Another owner may have refreshed the asset before this acquire.
 	fresh, lookupErr := d.Assets.GetByPath(ctx, repo.Name, repoRelativePath)
-	if lookupErr == nil && fresh != nil && fresh.LastModified.After(asset.LastModified) {
+	if lookupErr == nil && fresh != nil && fresh.LastModified.After(asset.LastModified) && !FromPreviousRemote(repo, fresh) {
 		store, storeErr := cacheFetchStore(ctx, d, fresh)
 		if storeErr == nil {
 			if body, _, getErr := store.Get(ctx, fresh.BlobKey); getErr == nil {
@@ -862,7 +856,10 @@ func revalidateAndServe(c *gin.Context, d formats.Deps, repo *domain.Repository,
 	// derive If-None-Match from our SHA256: upstreams don't recognize our content
 	// hash as their ETag, and per RFC 7232 If-None-Match would take precedence over
 	// If-Modified-Since, forcing a 200 on every request and defeating revalidation.
-	if !asset.LastModified.IsZero() {
+	// A copy the previous remote_url served, or one whose source is not
+	// recorded, is not revalidated conditionally: it is asked for whole.
+	unconditional := UnconditionalRevalidation(repo, asset)
+	if !asset.LastModified.IsZero() && !unconditional {
 		upHdr.Set("If-Modified-Since", asset.LastModified.UTC().Format(http.TimeFormat))
 	}
 
@@ -880,7 +877,15 @@ func revalidateAndServe(c *gin.Context, d formats.Deps, repo *domain.Repository,
 		}
 	}()
 
+	fromOldRemote := FromPreviousRemote(repo, asset)
 	switch {
+	case resp.StatusCode == http.StatusNotModified && unconditional:
+		// No condition was sent, so a 304 confirms nothing. Serve the copy as
+		// stale, without making it current — and without a proxy error: an
+		// upstream that answers so does it on every request.
+		release()
+		serveCachedAsset(c, d, asset, rc, opts)
+		return nil
 	case resp.StatusCode == http.StatusNotModified:
 		// Upstream confirms our copy is current: refresh freshness and serve cache.
 		// Use context.Background so the touch survives request cancellation.
@@ -894,14 +899,86 @@ func revalidateAndServe(c *gin.Context, d formats.Deps, repo *domain.Repository,
 		// Upstream returned a newer copy: replace the cached blob and serve it.
 		_ = rc.Close()
 		return storeAndServeResponse(c, d, repo, repoRelativePath, defaultContentType, coords, resp, opts, release)
+	case fromOldRemote && RemoteLacksDocument(resp.StatusCode):
+		// The current remote does not serve the document. The copy the
+		// previous remote served is no answer for it; when the current remote
+		// does not have the document at all, it is dropped, so a later failure
+		// of the current remote does not bring it back.
+		_ = rc.Close()
+		if MissDropsCopy(resp.StatusCode) {
+			if err := dropIfUnchanged(ctx, d, repo, repoRelativePath, asset); err != nil {
+				DispatchProxyError(d, repo.Name, repoRelativePath, upstream, fmt.Errorf("drop the previous remote's copy: %w", err))
+			}
+		}
+		release(outcome{status: resp.StatusCode})
+		relayMiss(c, resp)
+		return nil
 	default:
 		// Any other status (404/410/5xx): don't discard a good cache on a transient
-		// upstream hiccup — serve stale and record the anomaly.
+		// upstream hiccup — serve stale and record the anomaly. A copy the
+		// previous remote_url served is kept only through failures, not
+		// through a miss (handled above).
 		DispatchProxyError(d, repo.Name, repoRelativePath, upstream,
 			fmt.Errorf("revalidation returned status %d", resp.StatusCode))
 		release()
 		serveCachedAsset(c, d, asset, rc, opts)
 		return nil
+	}
+}
+
+// serveAfterRevalidation answers a request that waited on another request's
+// revalidation of the same path. It never revalidates again, even when an
+// upstream failure left the cached copy stale: it serves the copy as it is
+// now — unless the revalidation learned that the current remote does not
+// serve a copy the previous remote_url did.
+func serveAfterRevalidation(ctx context.Context, c *gin.Context, d formats.Deps, repo *domain.Repository,
+	asset *domain.Asset, repoRelativePath string, entry *fillEntry, rc io.ReadCloser, opts ServeOptions,
+) error {
+	select {
+	case <-entry.done:
+	case <-c.Request.Context().Done():
+		_ = rc.Close()
+		return c.Request.Context().Err()
+	}
+	fresh, lookupErr := d.Assets.GetByPath(ctx, repo.Name, repoRelativePath)
+	if lookupErr != nil {
+		fresh = nil
+	}
+	current := asset
+	if fresh != nil {
+		current = fresh
+	}
+	if RemoteLacksDocument(entry.outcome.status) && FromPreviousRemote(repo, current) {
+		_ = rc.Close()
+		respondMiss(c, entry.outcome.status)
+		return nil
+	}
+	if fresh != nil {
+		if store, err := cacheFetchStore(ctx, d, fresh); err == nil {
+			if body, _, err := store.Get(ctx, fresh.BlobKey); err == nil {
+				_ = rc.Close()
+				serveCachedAsset(c, d, fresh, body, opts)
+				return nil
+			}
+		}
+	}
+	serveCachedAsset(c, d, asset, rc, opts)
+	return nil
+}
+
+// relayMiss answers with the upstream's miss, as a miss when the request is
+// a group member's (see upstreamMiss).
+func relayMiss(c *gin.Context, resp *http.Response) {
+	if resp.StatusCode != http.StatusNotFound && upstreamMiss(c, resp.StatusCode) {
+		c.Status(http.StatusNotFound)
+		c.Writer.WriteHeaderNow()
+		return
+	}
+	copyRespHeaders(c.Writer.Header(), resp.Header)
+	c.Status(resp.StatusCode)
+	c.Writer.WriteHeaderNow()
+	if c.Request.Method != http.MethodHead {
+		_, _ = io.Copy(c.Writer, resp.Body)
 	}
 }
 

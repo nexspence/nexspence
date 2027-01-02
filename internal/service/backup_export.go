@@ -236,7 +236,7 @@ func (s *BackupService) Export(ctx context.Context, w io.Writer) (retErr error) 
 		}
 		allAssets = append(allAssets, assets...)
 	}
-	if err := writeJSONEntry(tw, "assets.json", allAssets); err != nil {
+	if err := writeJSONEntry(tw, "assets.json", toArchivedAssets(allAssets)); err != nil {
 		return err
 	}
 
@@ -289,7 +289,7 @@ func (s *BackupService) ExportRepo(ctx context.Context, repoName string, w io.Wr
 	if err != nil {
 		return err
 	}
-	if err := writeJSONEntry(tw, "assets.json", allAssets); err != nil {
+	if err := writeJSONEntry(tw, "assets.json", toArchivedAssets(allAssets)); err != nil {
 		return err
 	}
 

@@ -100,11 +100,22 @@ func RedactedBlobStores(list []BlobStore) []BlobStore {
 	return out
 }
 
-// RedactedRepository returns a copy of r with proxy credentials stripped from
-// proxyConfig and signing secrets from formatConfig, so repository payloads
-// can be served to any reader. When a password
-// is stored, ProxyPasswordSetKey is set to true in its place. The input is untouched.
+// RedactedRepository returns a copy of r with proxy credentials and the
+// server-managed legacy_source_remote stripped from proxyConfig and signing
+// secrets from formatConfig, so repository payloads can be served to any
+// reader. When a password is stored, ProxyPasswordSetKey is set to true in its
+// place. The input is untouched.
 func RedactedRepository(r Repository) Repository {
+	if _, ok := r.ProxyConfig[LegacySourceRemoteKey]; ok {
+		// Server-managed and kept on every edit (see LegacySourceRemoteKey):
+		// nothing a client reads or sends back.
+		pc := make(map[string]any, len(r.ProxyConfig))
+		for k, v := range r.ProxyConfig {
+			pc[k] = v
+		}
+		delete(pc, LegacySourceRemoteKey)
+		r.ProxyConfig = pc
+	}
 	r.ProxyConfig = redactedConfig(r.ProxyConfig, ProxyPasswordKey, ProxyPasswordSetKey)
 	r.ProxyConfig = redactedConfig(r.ProxyConfig, RemotePasswordKey, RemotePasswordSetKey)
 	for _, k := range formatConfigSecretKeys {

@@ -160,3 +160,31 @@ func TestRepositoryService_Update_RemotePassword_MergeContract(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, got.ProxyConfig, "remote_password")
 }
+
+// legacy_source_remote is the server's: an edit keeps the stored value whatever
+// the client sends or omits, and a new repository never takes one from it.
+func TestRepositoryService_KeepsLegacySourceRemote(t *testing.T) {
+	stored := seededProxy()
+	stored.ProxyConfig[domain.LegacySourceRemoteKey] = "https://repo1.maven.org/maven2/"
+	repos := testutil.NewRepoRepo(stored)
+	svc := newRepoSvcFull(repos, testutil.NewBlobStoreRepo(), testutil.NewCleanupPolicyRepo())
+
+	got, err := svc.Update(context.Background(), "maven-proxy", &domain.Repository{
+		ProxyConfig: map[string]any{"remote_url": "https://my.mirror/maven/"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "https://repo1.maven.org/maven2/", got.ProxyConfig[domain.LegacySourceRemoteKey], "omitted: kept")
+
+	got, err = svc.Update(context.Background(), "maven-proxy", &domain.Repository{
+		ProxyConfig: map[string]any{"remote_url": "https://my.mirror/maven/", domain.LegacySourceRemoteKey: "https://forged.invalid"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "https://repo1.maven.org/maven2/", got.ProxyConfig[domain.LegacySourceRemoteKey], "sent: ignored")
+
+	created := &domain.Repository{Name: "npm-proxy", Format: domain.FormatNPM, Type: domain.TypeProxy, Online: true,
+		ProxyConfig: map[string]any{"remote_url": "https://registry.npmjs.org", domain.LegacySourceRemoteKey: "https://forged.invalid"}}
+	require.NoError(t, svc.Create(context.Background(), created))
+	got, err = repos.Get(context.Background(), "npm-proxy")
+	require.NoError(t, err)
+	assert.NotContains(t, got.ProxyConfig, domain.LegacySourceRemoteKey)
+}

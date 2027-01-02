@@ -189,10 +189,12 @@ func fetchBody(ctx context.Context, repo *domain.Repository, upstreamURL string,
 }
 
 // registrationHive returns the registration base URL (with a trailing
-// slash) the upstream service index advertises, empty when it has none.
+// slash) the upstream service index advertises, empty when it has none. It is
+// cached per repository and remote (#887).
 func (h *Handler) registrationHive(ctx context.Context, repo *domain.Repository, origin string) (string, error) {
+	key := repo.Name + "\x00" + domain.ProxyRemote(repo)
 	h.age.mu.Lock()
-	if e, ok := h.age.hives[repo.Name]; ok && time.Since(e.fetched) < repoproxy.MetadataMaxAge(repo) {
+	if e, ok := h.age.hives[key]; ok && time.Since(e.fetched) < repoproxy.MetadataMaxAge(repo) {
 		h.age.mu.Unlock()
 		return e.url, nil
 	}
@@ -228,21 +230,23 @@ func (h *Handler) registrationHive(ctx context.Context, repo *domain.Repository,
 	if h.age.hives == nil {
 		h.age.hives = make(map[string]registrationBase)
 	}
-	h.age.hives[repo.Name] = registrationBase{url: hive, fetched: time.Now()}
+	h.age.hives[key] = registrationBase{url: hive, fetched: time.Now()}
 	h.age.mu.Unlock()
 	return hive, nil
 }
 
 // cachedRegistration returns the proxy's own copy of an upstream
 // registration document when it is fresh, else nil. The copy is cached
-// under the request path, which is the upstream URL less the origin.
+// under the request path, which is the upstream URL less the origin. A copy
+// fetched from a previous remote_url is not fresh (#887).
 func (h *Handler) cachedRegistration(ctx context.Context, repo *domain.Repository, origin, upstreamURL string) []byte {
 	local, ok := strings.CutPrefix(upstreamURL, origin)
 	if !ok || !strings.HasPrefix(local, "/") {
 		return nil
 	}
 	asset, err := h.deps.Assets.GetByPath(ctx, repo.Name, local)
-	if err != nil || asset == nil || time.Since(asset.LastModified) > repoproxy.MetadataMaxAge(repo) {
+	if err != nil || asset == nil || time.Since(asset.LastModified) > repoproxy.MetadataMaxAge(repo) ||
+		repoproxy.FromPreviousRemote(repo, asset) {
 		return nil
 	}
 	return base.ReadCachedBlob(ctx, h.deps, asset, maxRegistrationBytes)
@@ -254,7 +258,7 @@ func (h *Handler) cachedRegistration(ctx context.Context, repo *domain.Repositor
 // version reaches the registration after the flat container.
 func (h *Handler) packageDates(ctx context.Context, repo *domain.Repository, id, want string) (packageDates, error) {
 	id = strings.ToLower(id)
-	key := repo.Name + "\x00" + id
+	key := repo.Name + "\x00" + domain.ProxyRemote(repo) + "\x00" + id
 	force := false
 	h.age.mu.Lock()
 	if e, ok := h.age.packages[key]; ok && time.Since(e.fetched) < repoproxy.MetadataMaxAge(repo) {

@@ -411,9 +411,10 @@ func parseDownloadPath(p string) (name, version string, ok bool) {
 }
 
 // upstreamDlBase returns the upstream registry's own download base — the "dl"
-// value of ITS /config.json — cached per repository for the metadata TTL. An
-// unreachable or unparsable config yields "", and the download falls back to
-// remote_url + the local path (correct for single-host registries).
+// value of ITS /config.json — cached per repository and remote for the
+// metadata TTL. An unreachable or unparsable config yields "", and the
+// download falls back to remote_url + the local path (correct for single-host
+// registries).
 func (h *Handler) upstreamDlBase(ctx context.Context, repo *domain.Repository) string {
 	return h.upstreamConfig(ctx, repo).dl
 }
@@ -426,13 +427,16 @@ func (h *Handler) upstreamAPIBase(ctx context.Context, repo *domain.Repository) 
 }
 
 // upstreamConfig returns the upstream /config.json values, cached per
-// repository for the metadata TTL.
+// repository and remote for the metadata TTL. Keyed by the remote too: after
+// remote_url changes, downloads — and the credentials trusted on their host —
+// must not go to the previous remote's download host (#887).
 func (h *Handler) upstreamConfig(ctx context.Context, repo *domain.Repository) dlBaseEntry {
+	key := repo.Name + "\x00" + domain.ProxyRemote(repo)
 	h.dlMu.Lock()
 	if h.dlBases == nil {
 		h.dlBases = make(map[string]dlBaseEntry)
 	}
-	if e, ok := h.dlBases[repo.Name]; ok && time.Since(e.fetched) < repoproxy.MetadataMaxAge(repo) {
+	if e, ok := h.dlBases[key]; ok && time.Since(e.fetched) < repoproxy.MetadataMaxAge(repo) {
 		h.dlMu.Unlock()
 		return e
 	}
@@ -442,7 +446,7 @@ func (h *Handler) upstreamConfig(ctx context.Context, repo *domain.Repository) d
 	e.fetched = time.Now()
 
 	h.dlMu.Lock()
-	h.dlBases[repo.Name] = e
+	h.dlBases[key] = e
 	h.dlMu.Unlock()
 	return e
 }
