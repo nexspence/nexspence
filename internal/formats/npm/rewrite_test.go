@@ -77,3 +77,32 @@ func TestNPM_Proxy_Packument_RewritesTarballs(t *testing.T) {
 	assert.Contains(t, body, "http://localhost:8080/repository/npm-rw/left-pad/-/left-pad-1.3.0.tgz")
 	assert.NotContains(t, body, "registry.npmjs.org")
 }
+
+func TestNPM_Proxy_VersionDocument_RewritesTarball(t *testing.T) {
+	// #895: GET /<pkg>/<version> and GET /<pkg>/<tag> return a single version
+	// document, whose dist.tarball sits at the top level rather than under
+	// versions.*. It must point at this proxy too.
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"name":"is-number","version":"6.0.0","dist":{"shasum":"abc","tarball":"https://registry.npmjs.org/is-number/-/is-number-6.0.0.tgz"}}`)
+	}))
+	defer upstream.Close()
+
+	repo := &domain.Repository{
+		ID: "np-ver", Name: "npm-ver", Format: "npm",
+		Type: domain.TypeProxy, Online: true,
+		ProxyConfig: map[string]any{"remote_url": upstream.URL},
+	}
+	r := setup(repo)
+
+	for _, p := range []string{"/repository/npm-ver/is-number/6.0.0", "/repository/npm-ver/is-number/latest"} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, p, nil))
+
+		require.Equal(t, http.StatusOK, w.Code, p)
+		body := w.Body.String()
+		assert.Contains(t, body, `"tarball":"http://localhost:8080/repository/npm-ver/is-number/-/is-number-6.0.0.tgz"`, p)
+		assert.NotContains(t, body, "registry.npmjs.org", p)
+		assert.Contains(t, body, `"shasum":"abc"`, p)
+	}
+}
