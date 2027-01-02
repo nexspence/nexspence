@@ -333,21 +333,20 @@
   width: 100%;
   height: 26px;
   border-radius: 8px;
-  border: 1px solid rgba(124,92,255,0.15);
+  border: 1px solid rgba(124,92,255,0.3);
   background: rgba(124,92,255,0.04);
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  color: var(--holo-tx-purple-45);
+  color: var(--holo-tx-purple-80);
   flex-shrink: 0;
   transition: background 0.15s, color 0.15s, border-color 0.15s;
 }
 
 .collapseButton:hover {
   background: rgba(124,92,255,0.10);
-  color: var(--holo-tx-purple-80);
-  border-color: rgba(124,92,255,0.3);
+  border-color: rgba(124,92,255,0.5);
 }
 
 .collapseButton:focus-visible {
