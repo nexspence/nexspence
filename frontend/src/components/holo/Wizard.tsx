@@ -1,4 +1,5 @@
 import React, { useState } from 'react'
+import { useBackdropClose } from './useBackdropClose'
 
 export interface WizardStep {
   label: string
@@ -32,6 +33,7 @@ export function Wizard({
   const [step, setStep] = useState(0)
   const [sliding, setSliding] = useState<'left' | 'right' | null>(null)
   const total = steps.length
+  const backdrop = useBackdropClose(onClose)
 
   const goTo = (dir: 'left' | 'right', target: number) => {
     setSliding(dir)
@@ -58,7 +60,7 @@ export function Wizard({
   }
 
   return (
-    <div className="holo-overlay" onClick={onClose}>
+    <div className="holo-overlay" {...backdrop}>
       <div className="holo-wizard" role="dialog" aria-modal="true" aria-label="Wizard" onClick={e => e.stopPropagation()}>
         <div className="holo-wizard__progress">
           {steps.map((s, i) => (

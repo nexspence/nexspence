@@ -125,9 +125,10 @@ const DefaultCSP = "default-src 'self'; " +
 //
 // Two layers keep that out, and this is the second one. The documents that
 // can run scripts are forced to download by a per-asset Content-Disposition
-// (the raw handler), so they are never rendered at all; what the sandbox
-// still covers are the paths that keep being served inline — an upstream
-// proxy listing, a repository tree page. Without allow-scripts and
+// (the raw handler), so they are never rendered; the sandbox covers what is
+// served inline — an upstream proxy listing, a repository tree page, and the
+// documents of a repository whose content_disposition is inline, for which it
+// is the only layer. Without allow-scripts and
 // allow-same-origin the sandbox is a real boundary: such a document gets an
 // opaque origin and no access to the host page's storage or cookies, which
 // makes script-driven token theft structurally impossible. allow-downloads is

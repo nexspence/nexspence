@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Outlet, NavLink } from 'react-router-dom'
 import {
   Home, Search, FolderOpen, Trash2,
@@ -375,13 +375,49 @@ function formatVersion(raw: string | undefined): string {
   return raw.startsWith('v') ? raw : `v${raw}`
 }
 
+// Phone-sized viewports, where the full sidebar leaves the content no room.
+const NARROW_VIEWPORT = '(max-width: 768px)'
+
+/**
+ * Wide viewports remember the sidebar state across visits. Narrow ones always
+ * start collapsed and keep an expansion only until the page is left, without
+ * touching the stored desktop preference.
+ */
+function useSidebarCollapsed(): [boolean, () => void] {
+  const [narrow, setNarrow] = useState(() => window.matchMedia?.(NARROW_VIEWPORT).matches ?? false)
+  const [wideCollapsed, setWideCollapsed] = useState(() =>
+    localStorage.getItem('sidebar-collapsed') === 'true'
+  )
+  const [narrowCollapsed, setNarrowCollapsed] = useState(true)
+
+  useEffect(() => {
+    const query = window.matchMedia?.(NARROW_VIEWPORT)
+    if (!query) return
+    const onChange = (e: MediaQueryListEvent) => {
+      setNarrow(e.matches)
+      setNarrowCollapsed(true)
+    }
+    query.addEventListener('change', onChange)
+    return () => query.removeEventListener('change', onChange)
+  }, [])
+
+  function toggle() {
+    if (narrow) {
+      setNarrowCollapsed(!narrowCollapsed)
+      return
+    }
+    setWideCollapsed(!wideCollapsed)
+    localStorage.setItem('sidebar-collapsed', String(!wideCollapsed))
+  }
+
+  return [narrow ? narrowCollapsed : wideCollapsed, toggle]
+}
+
 export default function Layout() {
   const { user, logout, isAdmin, isOIDC } = useAuthStore()
   const admin = isAdmin()
   const [profileOpen, setProfileOpen] = useState(false)
-  const [collapsed, setCollapsed] = useState(() =>
-    localStorage.getItem('sidebar-collapsed') === 'true'
-  )
+  const [collapsed, toggleCollapse] = useSidebarCollapsed()
 
   // The version is public information — the endpoint needs no credentials —
   // so the footer shows it to every visitor, admin or not.
@@ -390,12 +426,6 @@ export default function Layout() {
     queryFn: () => apiClient.get<{ version: string }>('/api/v1/version').then(r => r.data),
     staleTime: Infinity,
   })
-
-  function toggleCollapse() {
-    const next = !collapsed
-    setCollapsed(next)
-    localStorage.setItem('sidebar-collapsed', String(next))
-  }
 
   return (
     <HoloApp>

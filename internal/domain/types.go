@@ -246,6 +246,25 @@ func RepoAllowsRedeployLatest(r *Repository) bool {
 	return v
 }
 
+// ContentDispositionKey is the formatConfig key deciding how a hosted or proxy
+// raw repository serves documents that can run scripts (HTML, XHTML, SVG).
+const ContentDispositionKey = "content_disposition"
+
+// Values of ContentDispositionKey. An absent key means attachment.
+const (
+	ContentDispositionAttachment = "attachment"
+	ContentDispositionInline     = "inline"
+)
+
+// RepoServesInline reports whether r renders HTML, XHTML and SVG in the browser.
+func RepoServesInline(r *Repository) bool {
+	if r == nil || r.FormatConfig == nil {
+		return false
+	}
+	v, _ := r.FormatConfig[ContentDispositionKey].(string)
+	return v == ContentDispositionInline
+}
+
 // ── Webhook ──────────────────────────────────────────────────
 
 // WebhookEvent names a repository event that webhooks and the realtime feed may subscribe to.
@@ -630,10 +649,26 @@ type Privilege struct {
 
 // ── Cleanup Policy ───────────────────────────────────────────
 
-// CleanupScope optionally narrows a policy to a specific repository and/or path prefix.
+// CleanupScope optionally narrows a policy to specific repositories and/or a
+// path prefix. One target is stored in RepositoryName, several in
+// RepositoryNames (RepositoryName then repeats the first, for older nodes); read
+// them through Targets.
 type CleanupScope struct {
-	RepositoryName string `json:"repositoryName,omitempty"`
-	PathPrefix     string `json:"pathPrefix,omitempty"`
+	RepositoryName  string   `json:"repositoryName,omitempty"`
+	RepositoryNames []string `json:"repositoryNames,omitempty"`
+	PathPrefix      string   `json:"pathPrefix,omitempty"`
+}
+
+// Targets returns the repositories the scope names. An empty result means the
+// scope names none, never "all repositories".
+func (s CleanupScope) Targets() []string {
+	if len(s.RepositoryNames) > 0 {
+		return s.RepositoryNames
+	}
+	if s.RepositoryName != "" {
+		return []string{s.RepositoryName}
+	}
+	return nil
 }
 
 // CleanupPolicy defines criteria for automatically deleting stale assets from attached repositories.
