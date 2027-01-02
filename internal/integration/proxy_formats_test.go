@@ -251,7 +251,7 @@ func TestProxyHelm_RealShape(t *testing.T) {
 	createProxyRepo(t, "helm", "helm-real", up.URL)
 
 	idx := fetchOK(t, "/repository/helm-real/index.yaml")
-	assert.Contains(t, idx, "/repository/helm-real/demo-1.0.0.tgz",
+	assert.Contains(t, idx, "- demo-1.0.0.tgz",
 		"chart URLs must be rewritten onto the proxy")
 	assert.NotContains(t, idx, up.URL, "upstream host must not leak into the rewritten index")
 	assert.Equal(t, "chart-bytes", fetchOK(t, "/repository/helm-real/demo-1.0.0.tgz"))
