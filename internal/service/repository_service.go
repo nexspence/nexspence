@@ -94,10 +94,7 @@ func (s *RepositoryService) Create(ctx context.Context, r *domain.Repository) er
 	if err := validateRepoIdentity(r); err != nil {
 		return err
 	}
-	if err := validateWritePolicy(r); err != nil {
-		return err
-	}
-	if err := validatePullBlockSeverity(r); err != nil {
+	if err := validateFormatConfig(r); err != nil {
 		return err
 	}
 
@@ -187,10 +184,7 @@ func (s *RepositoryService) Update(ctx context.Context, name string, updates *do
 		// Validated before it is applied, so a refused update leaves r as read.
 		candidate := *r
 		candidate.FormatConfig = merged
-		if err := validateWritePolicy(&candidate); err != nil {
-			return nil, err
-		}
-		if err := validatePullBlockSeverity(&candidate); err != nil {
+		if err := validateFormatConfig(&candidate); err != nil {
 			return nil, err
 		}
 		r.FormatConfig = candidate.FormatConfig
@@ -282,6 +276,18 @@ func (s *RepositoryService) Update(ctx context.Context, name string, updates *do
 	return r, nil
 }
 
+// validateFormatConfig checks the formatConfig keys that have a fixed set of
+// values, normalizing where a validator does so.
+func validateFormatConfig(r *domain.Repository) error {
+	if err := validateWritePolicy(r); err != nil {
+		return err
+	}
+	if err := validatePullBlockSeverity(r); err != nil {
+		return err
+	}
+	return validateContentDisposition(r)
+}
+
 // validateWritePolicy checks the write-policy keys of formatConfig (#539).
 // write_policy must be one of allow / allow_once / deny, and anything but
 // allow is refused on a proxy or group: neither takes client deploys of its
@@ -310,6 +316,24 @@ func validateWritePolicy(r *domain.Repository) error {
 		if v && (r.Type != domain.TypeHosted || !r.Format.IsOCIRegistry()) {
 			return fmt.Errorf("%w: %s applies to hosted docker and oci repositories only", ErrInvalidInput, domain.AllowRedeployLatestKey)
 		}
+	}
+	return nil
+}
+
+// validateContentDisposition checks formatConfig's content_disposition. It is
+// refused outside hosted and proxy raw repositories: no other handler reads it,
+// and a group serves each file with the setting of the member holding it.
+func validateContentDisposition(r *domain.Repository) error {
+	raw, ok := r.FormatConfig[domain.ContentDispositionKey]
+	if !ok || raw == nil {
+		return nil
+	}
+	v, isStr := raw.(string)
+	if !isStr || (v != domain.ContentDispositionAttachment && v != domain.ContentDispositionInline) {
+		return fmt.Errorf("%w: %s must be one of attachment, inline", ErrInvalidInput, domain.ContentDispositionKey)
+	}
+	if r.Format != domain.FormatRaw || r.Type == domain.TypeGroup {
+		return fmt.Errorf("%w: %s applies to hosted and proxy raw repositories only", ErrInvalidInput, domain.ContentDispositionKey)
 	}
 	return nil
 }

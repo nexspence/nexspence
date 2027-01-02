@@ -27,6 +27,7 @@ var formatConfigOnlyKeys = []string{
 	domain.PullBlockSeverityKey,
 	"member_names",
 	"writable_member",
+	domain.ContentDispositionKey,
 }
 
 // misplacedFormatConfigKey returns the first formatConfig key the payload

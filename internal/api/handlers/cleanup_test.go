@@ -390,3 +390,47 @@ func TestCleanupHandler_InvalidScheduleCron_400(t *testing.T) {
 		map[string]any{"name": "p", "scheduleCron": "not-a-cron"})
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 }
+
+// ── Scope ─────────────────────────────────────────────────────────────────────
+
+func TestCleanupHandler_Create_NormalizesScope(t *testing.T) {
+	cases := []struct {
+		name  string
+		scope map[string]any
+		want  domain.CleanupScope
+	}{
+		{"several", map[string]any{"repositoryNames": []string{"a", "", "b", "a"}},
+			domain.CleanupScope{RepositoryName: "a", RepositoryNames: []string{"a", "b"}}},
+		{"a fetched scope can be sent back", map[string]any{"repositoryName": "a", "repositoryNames": []string{"a", "b"}},
+			domain.CleanupScope{RepositoryName: "a", RepositoryNames: []string{"a", "b"}}},
+		{"one is stored in the single form", map[string]any{"repositoryNames": []string{"a"}},
+			domain.CleanupScope{RepositoryName: "a"}},
+		{"empty list", map[string]any{"repositoryNames": []string{}}, domain.CleanupScope{}},
+		{"single form", map[string]any{"repositoryName": "a"}, domain.CleanupScope{RepositoryName: "a"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r, _, _, _ := mountCleanup(t)
+			rec := do(t, r, http.MethodPost, "/service/rest/v1/cleanup-policies",
+				map[string]any{"name": "p", "scope": tc.scope})
+			require.Equal(t, http.StatusCreated, rec.Code)
+			var got domain.CleanupPolicy
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+			assert.Equal(t, tc.want, got.Scope)
+		})
+	}
+}
+
+func TestCleanupHandler_Create_AmbiguousScope_400(t *testing.T) {
+	for name, scope := range map[string]map[string]any{
+		"forms that disagree": {"repositoryName": "a", "repositoryNames": []string{"b"}},
+		"only blanks":         {"repositoryNames": []string{""}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, _, _, _ := mountCleanup(t)
+			rec := do(t, r, http.MethodPost, "/service/rest/v1/cleanup-policies",
+				map[string]any{"name": "p", "scope": scope})
+			assert.Equal(t, http.StatusBadRequest, rec.Code)
+		})
+	}
+}
