@@ -394,7 +394,10 @@ export function UsersTab() {
             const fullName = [user.firstName, user.lastName].filter(Boolean).join(' ')
             return (
               <div key={user.userId} style={{
-                display: 'grid', gridTemplateColumns: '8px 1fr auto auto auto auto auto',
+                // The name column keeps a floor: an `auto` roles column grows to the
+                // max-content width of all its pills and would squeeze a plain `1fr`
+                // to zero, so the name text overflows underneath the roles.
+                display: 'grid', gridTemplateColumns: '8px minmax(200px, 1fr) auto auto auto auto auto',
                 alignItems: 'center', gap: 12, padding: '11px 16px',
                 background: 'var(--holo-surface-float)', border: '1px solid rgba(124,92,255,0.2)',
                 borderRadius: 10, transition: 'border-color 0.15s, background 0.15s',
@@ -404,14 +407,14 @@ export function UsersTab() {
               >
                 <span style={{ width: 7, height: 7, borderRadius: '50%', flexShrink: 0, display: 'inline-block', background: isActive ? 'var(--holo-green)' : 'rgba(var(--holo-ink-rgb), 0.2)', boxShadow: isActive ? '0 0 5px var(--holo-green)' : 'none' }} />
                 <div style={{ minWidth: 0 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <div style={{ display: 'flex', flexWrap: 'wrap' as const, alignItems: 'center', columnGap: 6 }}>
                     <User size={13} style={{ color: 'var(--holo-a)', flexShrink: 0 }} />
-                    <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--holo-text)', fontFamily: 'monospace' }}>{user.userId}</span>
-                    {fullName && <span style={{ fontSize: 12, color: 'var(--holo-text-faint)' }}>{fullName}</span>}
+                    <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--holo-text)', fontFamily: 'monospace', minWidth: 0, overflowWrap: 'anywhere' }}>{user.userId}</span>
+                    {fullName && <span style={{ fontSize: 12, color: 'var(--holo-text-faint)', minWidth: 0, overflowWrap: 'anywhere' }}>{fullName}</span>}
                   </div>
-                  {user.emailAddress && <div style={{ fontSize: 11, color: 'var(--holo-text-faint)', marginTop: 1 }}>{user.emailAddress}</div>}
+                  {user.emailAddress && <div style={{ fontSize: 11, color: 'var(--holo-text-faint)', marginTop: 1, overflowWrap: 'anywhere' }}>{user.emailAddress}</div>}
                 </div>
-                <div style={{ display: 'flex', flexWrap: 'wrap' as const, gap: 4, alignItems: 'center' }}>
+                <div style={{ display: 'flex', flexWrap: 'wrap' as const, gap: 4, alignItems: 'center', justifyContent: 'flex-end' }}>
                   {(user.roles ?? []).map(r => (
                     <HoloPill key={r} style={{ fontSize: 11 }}><Shield size={10} style={{ marginRight: 4 }} />{r}</HoloPill>
                   ))}

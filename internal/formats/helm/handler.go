@@ -144,10 +144,7 @@ func (h *Handler) serveIndex(c *gin.Context, repoName string) {
 	entries := map[string][]chartEntry{}
 	for _, comp := range comps {
 		tgzName := comp.Name + "-" + comp.Version + ".tgz"
-		// Root-relative (#821): helm resolves the entry as a URL reference
-		// against the repository URL, so a path without a host works on
-		// whatever host the client reached.
-		url := repoPath(repoName) + "/" + tgzName
+		url := chartLink(tgzName)
 		entries[comp.Name] = append(entries[comp.Name], chartEntry{
 			Name:    comp.Name,
 			Version: comp.Version,
@@ -280,10 +277,9 @@ func (h *Handler) fetchAndRewriteHelmIndex(c *gin.Context, repo *domain.Reposito
 		logUndatedCharts(repo, filterIndexByAge(index, time.Now().Add(-minAge)))
 	}
 
-	// Rewrite each chart's download URLs to point through this proxy.
-	// Root-relative (#821): the URL carries no host, so helm resolves it
-	// against the host it reached for index.yaml.
-	localBase := repoPath(repo.Name) + "/"
+	// Rewrite each chart's download URLs to point through this proxy, relative
+	// to this repository (see links.go).
+	localBase := chartLink("")
 	if entries, ok := index["entries"].(map[string]any); ok {
 		for key, v := range entries {
 			charts, ok := v.([]any)
@@ -367,7 +363,7 @@ func splitChartFilename(filename string) (chartName, version string) {
 // upstream file than the raw one, and quietly proxying that is worse than handing
 // the client the original.
 //
-// localBase must end in "/"; remoteBase is the repository's remote_url.
+// localBase is empty or ends in "/"; remoteBase is the repository's remote_url.
 // canonicalFile is the "<name>-<version>.tgz" of the index entry this URL belongs
 // to, or empty when the entry does not name both; see proxyViaBasename.
 func rewriteChartURL(rawURL, remoteBase, localBase, canonicalFile string) string {
