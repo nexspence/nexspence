@@ -4,6 +4,17 @@ updates:
     directory: "/"
     schedule:
       interval: weekly
+    groups:
+      # The OpenTelemetry modules move together and their versions must agree:
+      # the SDK, the API and the exporters are released as one set, and a
+      # module at 1.48.0 next to an exporter at 1.47.0 is a mixed tree.
+      # Dependabot also offered them as five separate pull requests, which
+      # conflict with each other in go.mod and go.sum — only one of them can
+      # be merged, and none of them covered otel/sdk.
+      otel:
+        patterns:
+          - "go.opentelemetry.io/otel"
+          - "go.opentelemetry.io/otel/*"
   - package-ecosystem: npm
     directory: "/frontend"
     schedule:
